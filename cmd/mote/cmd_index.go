@@ -29,12 +29,8 @@ func runIndexRebuild(cmd *cobra.Command, args []string) error {
 	mm := core.NewMoteManager(root)
 	im := core.NewIndexManager(root)
 
-	motes, err := mm.ReadAllParallel()
+	motes, err := mm.RebuildIndexLocked(im)
 	if err != nil {
-		return fmt.Errorf("read motes: %w", err)
-	}
-
-	if err := im.Rebuild(motes); err != nil {
 		return fmt.Errorf("rebuild: %w", err)
 	}
 

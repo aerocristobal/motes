@@ -276,16 +276,12 @@ func appendAutoLinks(mm *core.MoteManager, m *core.Mote, allMotes []*core.Mote, 
 	for _, id := range links {
 		seeAlso += " [[" + id + "]]"
 	}
-	m.Body += "\n" + seeAlso
 
-	// Persist updated body
-	data, err := core.SerializeMote(m)
-	if err != nil {
-		return fmt.Errorf("serialize mote: %w", err)
+	// Append under the mote lock as a read-modify-write of the file, so a
+	// concurrent Update of this mote is not overwritten by the stale m.
+	if err := mm.AppendBody(m.ID, "\n"+seeAlso); err != nil {
+		return err
 	}
-	path, err := mm.MoteFilePath(m.ID)
-	if err != nil {
-		return fmt.Errorf("mote path: %w", err)
-	}
-	return core.AtomicWrite(path, data, 0644)
+	m.Body += "\n" + seeAlso
+	return nil
 }

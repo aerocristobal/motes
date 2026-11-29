@@ -252,39 +252,43 @@ func runAdd(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("create mote: %w", err)
 	}
 
-	// Apply post-create overrides
+	// Apply post-create overrides under the per-mote lock.
+	post := core.UpdateOpts{Force: addForce, Quiet: addQuiet}
+	touched := false
 	if addStatus != "" {
-		m.Status = addStatus
+		post.Status = &addStatus
+		touched = true
 	}
 	if len(refs) > 0 {
-		m.ExternalRefs = refs
+		post.ExternalRefs = refs
+		touched = true
 	}
-	executionApplied := false
 	if addExecutionAgentType != "" {
-		m.ExecutionAgentType = addExecutionAgentType
-		executionApplied = true
+		post.ExecutionAgentType = &addExecutionAgentType
+		touched = true
 	}
 	if addExecutionSuggestedModel != "" {
-		m.ExecutionSuggestedModel = addExecutionSuggestedModel
-		executionApplied = true
+		post.ExecutionSuggestedModel = &addExecutionSuggestedModel
+		touched = true
 	}
 	if addExecutionReasoningEffort != "" {
-		m.ExecutionReasoningEffort = addExecutionReasoningEffort
-		executionApplied = true
+		post.ExecutionReasoningEffort = &addExecutionReasoningEffort
+		touched = true
 	}
 	if addExecutionMode != "" {
-		m.ExecutionMode = addExecutionMode
-		executionApplied = true
+		post.ExecutionMode = &addExecutionMode
+		touched = true
 	}
 	if addExecutionParallelGroup != "" {
-		m.ExecutionParallelGroup = addExecutionParallelGroup
-		executionApplied = true
+		post.ExecutionParallelGroup = &addExecutionParallelGroup
+		touched = true
 	}
-	if addStatus != "" || len(refs) > 0 || executionApplied {
-		data, serErr := core.SerializeMote(m)
-		if serErr == nil {
-			path, _ := mm.MoteFilePath(m.ID)
-			_ = core.AtomicWrite(path, data, 0644)
+	if touched {
+		if err := applyPostCreate(mm, m.ID, post); err != nil {
+			return err
+		}
+		if updated, rerr := mm.Read(m.ID); rerr == nil {
+			m = updated
 		}
 	}
 
@@ -293,7 +297,9 @@ func runAdd(cmd *cobra.Command, args []string) error {
 	if allMotes != nil {
 		cfg, _ := core.LoadConfig(root)
 		if cfg.Linking.MaxAutoLinks > 0 {
-			_ = appendAutoLinks(mm, m, allMotes, cfg)
+			if err := appendAutoLinks(mm, m, allMotes, cfg); err != nil {
+				fmt.Fprintf(os.Stderr, "warning: auto-link %s: %v\n", m.ID, err)
+			}
 		}
 		_ = rebuildMoteBM25(root, allMotes)
 	}
@@ -320,5 +326,15 @@ func runAdd(cmd *cobra.Command, args []string) error {
 		fmt.Fprintf(os.Stderr, "tip: size=%s tasks benefit from --body describing the intent\n", addSize)
 	}
 
+	return nil
+}
+
+// applyPostCreate applies the --status/--ref/--execution-* overrides to a
+// just-created mote. The update is all-or-nothing, so on failure none of them
+// were applied; the error says so (the mote itself exists).
+func applyPostCreate(mm *core.MoteManager, id string, opts core.UpdateOpts) error {
+	if err := mm.Update(id, opts); err != nil {
+		return fmt.Errorf("created %s but could not apply --status/--ref/--execution-* fields (none were applied): %w", id, err)
+	}
 	return nil
 }

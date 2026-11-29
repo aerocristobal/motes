@@ -462,3 +462,31 @@ func TestSessionLedger_TrimmedAtCap(t *testing.T) {
 		t.Error("newest entry lost in trim")
 	}
 }
+
+// AppendBodyIfAbsent appends once and is idempotent.
+func TestAppendBodyIfAbsent(t *testing.T) {
+	_, mm := setupTestMemory(t)
+	a := linkLockMote(t, mm, "a")
+	for i, want := range []bool{true, false} {
+		ok, err := mm.AppendBodyIfAbsent(a.ID, "\nSee also: [[zzz]]\n", "[[zzz]]")
+		if err != nil || ok != want {
+			t.Fatalf("call %d: ok=%v err=%v, want ok=%v", i, ok, err, want)
+		}
+	}
+	if got := mustRead(t, mm, a.ID); strings.Count(got.Body, "[[zzz]]") != 1 {
+		t.Fatalf("body = %q", got.Body)
+	}
+}
+
+// Update replaces ExternalRefs under the mote lock.
+func TestUpdate_ExternalRefs(t *testing.T) {
+	_, mm := setupTestMemory(t)
+	a := linkLockMote(t, mm, "a")
+	refs := []ExternalRef{{Provider: "github", ID: "o/r#1"}}
+	if err := mm.Update(a.ID, UpdateOpts{ExternalRefs: refs}); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustRead(t, mm, a.ID); len(got.ExternalRefs) != 1 || got.ExternalRefs[0].ID != "o/r#1" {
+		t.Fatalf("refs = %v", got.ExternalRefs)
+	}
+}

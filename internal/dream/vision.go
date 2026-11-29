@@ -312,7 +312,7 @@ func ApplyVision(v Vision, mm *core.MoteManager, im *core.IndexManager, root str
 		if alias, ok := advisoryLinkAliases[linkType]; ok {
 			linkType = alias
 		}
-		if err := mm.Link(v.SourceMotes[0], linkType, v.TargetMotes[0], im); err != nil {
+		if err := mm.LinkLocked(v.SourceMotes[0], linkType, v.TargetMotes[0], im); err != nil {
 			return err
 		}
 		return insertBodyRef(mm, v.SourceMotes[0], v.TargetMotes[0])
@@ -324,43 +324,17 @@ func ApplyVision(v Vision, mm *core.MoteManager, im *core.IndexManager, root str
 		if len(v.SourceMotes) < 2 {
 			return fmt.Errorf("contradiction vision needs at least 2 source motes")
 		}
-		return mm.Link(v.SourceMotes[0], "contradicts", v.SourceMotes[1], im)
+		return mm.LinkLocked(v.SourceMotes[0], "contradicts", v.SourceMotes[1], im)
 	case "tag_refinement":
 		if len(v.SourceMotes) == 0 || len(v.Tags) == 0 {
 			return fmt.Errorf("tag_refinement vision needs source motes and tags")
 		}
-		m, err := mm.Read(v.SourceMotes[0])
-		if err != nil {
-			return fmt.Errorf("read mote %s: %w", v.SourceMotes[0], err)
-		}
-		m.Tags = v.Tags
-		data, err := core.SerializeMote(m)
-		if err != nil {
-			return fmt.Errorf("serialize: %w", err)
-		}
-		path, err := mm.MoteFilePath(v.SourceMotes[0])
-		if err != nil {
-			return fmt.Errorf("get file path: %w", err)
-		}
-		return core.AtomicWrite(path, data, 0644)
+		return mm.Update(v.SourceMotes[0], core.UpdateOpts{Tags: v.Tags})
 	case "compression":
 		if len(v.SourceMotes) == 0 || v.Rationale == "" {
 			return fmt.Errorf("compression vision needs source mote and rationale as compressed body")
 		}
-		m, err := mm.Read(v.SourceMotes[0])
-		if err != nil {
-			return fmt.Errorf("read mote %s: %w", v.SourceMotes[0], err)
-		}
-		m.Body = v.Rationale
-		data, err := core.SerializeMote(m)
-		if err != nil {
-			return fmt.Errorf("serialize: %w", err)
-		}
-		path, err := mm.MoteFilePath(v.SourceMotes[0])
-		if err != nil {
-			return fmt.Errorf("get file path: %w", err)
-		}
-		return core.AtomicWrite(path, data, 0644)
+		return mm.Update(v.SourceMotes[0], core.UpdateOpts{Body: &v.Rationale})
 	case "constellation":
 		if len(v.Tags) == 0 || len(v.SourceMotes) == 0 {
 			return fmt.Errorf("constellation vision needs tags and source motes")
@@ -380,7 +354,7 @@ func ApplyVision(v Vision, mm *core.MoteManager, im *core.IndexManager, root str
 			return fmt.Errorf("create constellation: %w", err)
 		}
 		for _, memberID := range v.SourceMotes {
-			_ = mm.Link(hub.ID, "relates_to", memberID, im)
+			_ = mm.LinkLocked(hub.ID, "relates_to", memberID, im)
 		}
 		fmt.Printf("  -> Created constellation %s for tag %q\n", hub.ID, tag)
 	case "merge_suggestion":
@@ -430,7 +404,7 @@ func ApplyVision(v Vision, mm *core.MoteManager, im *core.IndexManager, root str
 
 		// Supersede each source mote (auto-deprecates) and migrate links
 		for _, srcID := range v.SourceMotes {
-			if err := mm.Link(hub.ID, "supersedes", srcID, im); err != nil {
+			if err := mm.LinkLocked(hub.ID, "supersedes", srcID, im); err != nil {
 				fmt.Fprintf(os.Stderr, "  warning: supersede link %s->%s failed: %v\n", hub.ID, srcID, err)
 			}
 			if idx != nil {
@@ -456,7 +430,7 @@ func ApplyVision(v Vision, mm *core.MoteManager, im *core.IndexManager, root str
 			return fmt.Errorf("create summary mote: %w", err)
 		}
 		for _, srcID := range v.SourceMotes {
-			_ = mm.Link(hub.ID, "builds_on", srcID, im)
+			_ = mm.LinkLocked(hub.ID, "builds_on", srcID, im)
 			// Archive source mote
 			_ = mm.Update(srcID, core.UpdateOpts{Status: core.StringPtr("archived")})
 		}
@@ -570,35 +544,20 @@ func migrateLinks(mm *core.MoteManager, im *core.IndexManager, idx *core.EdgeInd
 		if clusterIDs[e.Target] || e.EdgeType == "supersedes" || e.EdgeType == "superseded_by" {
 			continue
 		}
-		_ = mm.Link(newID, e.EdgeType, e.Target, im)
+		_ = mm.LinkLocked(newID, e.EdgeType, e.Target, im)
 	}
 	// Migrate incoming links
 	for _, e := range idx.Incoming(oldID, nil) {
 		if clusterIDs[e.Source] || e.EdgeType == "supersedes" || e.EdgeType == "superseded_by" {
 			continue
 		}
-		_ = mm.Link(e.Source, e.EdgeType, newID, im)
+		_ = mm.LinkLocked(e.Source, e.EdgeType, newID, im)
 	}
 }
 
 // insertBodyRef appends a wiki-link to the source mote body if not already present.
 func insertBodyRef(mm *core.MoteManager, sourceID, targetID string) error {
-	m, err := mm.Read(sourceID)
-	if err != nil {
-		return fmt.Errorf("read mote %s: %w", sourceID, err)
-	}
 	ref := "[[" + targetID + "]]"
-	if strings.Contains(m.Body, ref) {
-		return nil
-	}
-	m.Body += "\nSee also: " + ref + "\n"
-	data, err := core.SerializeMote(m)
-	if err != nil {
-		return fmt.Errorf("serialize: %w", err)
-	}
-	path, err := mm.MoteFilePath(sourceID)
-	if err != nil {
-		return fmt.Errorf("get file path: %w", err)
-	}
-	return core.AtomicWrite(path, data, 0644)
+	_, err := mm.AppendBodyIfAbsent(sourceID, "\nSee also: "+ref+"\n", ref)
+	return err
 }

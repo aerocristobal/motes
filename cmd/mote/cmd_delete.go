@@ -45,7 +45,7 @@ func runDelete(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("mote not found: %w", err)
 	}
 
-	if err := mm.Delete(moteID, im); err != nil {
+	if err := mm.DeleteLocked(moteID, im); err != nil {
 		return fmt.Errorf("delete mote: %w", err)
 	}
 

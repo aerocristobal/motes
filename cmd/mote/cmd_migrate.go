@@ -31,12 +31,12 @@ func init() {
 }
 
 type migrateSection struct {
-	heading string
-	level   int
-	body    string
+	heading  string
+	level    int
+	body     string
 	moteType string
-	origin  string
-	tags    []string
+	origin   string
+	tags     []string
 }
 
 func runMigrate(cmd *cobra.Command, args []string) error {
@@ -90,8 +90,9 @@ func runMigrate(cmd *cobra.Command, args []string) error {
 	}
 
 	// Rebuild index
-	motes, _ := mm.ReadAllParallel()
-	im.Rebuild(motes)
+	if _, err := mm.RebuildIndexLocked(im); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: rebuild index: %v\n", err)
+	}
 
 	// Archive original
 	archivePath := memPath + ".migrated." + time.Now().Format("20060102")

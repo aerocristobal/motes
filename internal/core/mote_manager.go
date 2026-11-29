@@ -577,6 +577,7 @@ type UpdateOpts struct {
 	Action        *string
 	LastAccessed  *time.Time
 	AccessCount   *int
+	ExternalRefs  []ExternalRef // nil = no change, non-nil = replace
 
 	// Execution metadata (STORY-EXEC-001). Non-nil pointer = set/clear (empty string = clear).
 	ExecutionAgentType       *string
@@ -728,6 +729,9 @@ func (mm *MoteManager) updateUnlocked(moteID string, opts UpdateOpts) error {
 	// Capture claim state BEFORE applying changes so the "change after launch"
 	// audit flag reflects whether dispatch had already happened.
 	wasClaimed := m.ClaimedBy != ""
+	if opts.ExternalRefs != nil {
+		m.ExternalRefs = opts.ExternalRefs
+	}
 	if opts.ExecutionAgentType != nil {
 		if err := security.ValidateExecutionField("execution_agent_type", *opts.ExecutionAgentType); err != nil {
 			return err
@@ -820,6 +824,9 @@ func (mm *MoteManager) updateUnlocked(moteID string, opts UpdateOpts) error {
 	}
 	if opts.Action != nil {
 		changedFields = append(changedFields, "action")
+	}
+	if opts.ExternalRefs != nil {
+		changedFields = append(changedFields, "external_refs")
 	}
 	executionTouched := false
 	if opts.ExecutionAgentType != nil {
@@ -1891,8 +1898,66 @@ func (mm *MoteManager) Unlink(sourceID, linkType, targetID string, im *IndexMana
 	return nil
 }
 
+// DeleteLocked is Delete under the ops lock, which serialises its index writes
+// against LinkLocked and index rebuilds. Callers that already hold ops must
+// call Delete directly.
+func (mm *MoteManager) DeleteLocked(moteID string, im *IndexManager) error {
+	opsLock, err := mm.LockOps()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = opsLock.Unlock() }()
+	return mm.Delete(moteID, im)
+}
+
+// RebuildIndexLocked reads every mote and rebuilds the index from them under
+// the ops lock, so a concurrent LinkLocked cannot land between the read and
+// the rewrite and be dropped. It returns the motes it read. Callers that
+// already hold ops (session-end, constellation synthesize) call im.Rebuild.
+func (mm *MoteManager) RebuildIndexLocked(im *IndexManager) ([]*Mote, error) {
+	opsLock, err := mm.LockOps()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = opsLock.Unlock() }()
+	motes, err := mm.ReadAllParallel()
+	if err != nil {
+		return nil, fmt.Errorf("read motes: %w", err)
+	}
+	return motes, im.Rebuild(motes)
+}
+
 // Delete soft-deletes a mote by moving it to trash/ and cleaning up edges.
+// The caller MUST hold the ops lock (use DeleteLocked otherwise): it writes
+// the index. It takes the deleted mote's lock, then each referencing mote's
+// lock in turn, and never holds two mote locks at once.
 func (mm *MoteManager) Delete(moteID string, im *IndexManager) error {
+	if err := mm.trashMote(moteID); err != nil {
+		return err
+	}
+
+	// Remove all edges involving this mote from the index
+	mm.removeAllEdges(moteID, im)
+
+	// Remove references to this mote from other motes' link slices
+	refErr := mm.removeReferencesFromOtherMotes(moteID)
+
+	mm.auditLog("delete", moteID, nil)
+	if refErr != nil {
+		return fmt.Errorf("deleted %s but could not remove all references to it: %w", moteID, refErr)
+	}
+	return nil
+}
+
+// trashMote moves a mote's file to trash/ under its mote lock, so a
+// concurrent Update cannot rewrite (resurrect) it mid-delete.
+func (mm *MoteManager) trashMote(moteID string) error {
+	lock, err := mm.LockMote(moteID)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Unlock() }()
+
 	m, err := mm.Read(moteID)
 	if err != nil {
 		return fmt.Errorf("read mote %s: %w", moteID, err)
@@ -1926,14 +1991,6 @@ func (mm *MoteManager) Delete(moteID string, im *IndexManager) error {
 	if err := os.Remove(nodePath); err != nil {
 		return fmt.Errorf("remove from nodes: %w", err)
 	}
-
-	// Remove all edges involving this mote from the index
-	mm.removeAllEdges(moteID, im)
-
-	// Remove references to this mote from other motes' link slices
-	mm.removeReferencesFromOtherMotes(moteID)
-
-	mm.auditLog("delete", moteID, nil)
 	return nil
 }
 
@@ -1956,32 +2013,65 @@ func (mm *MoteManager) removeAllEdges(moteID string, im *IndexManager) {
 	}
 }
 
-// removeReferencesFromOtherMotes removes moteID from all link slices of other motes.
-func (mm *MoteManager) removeReferencesFromOtherMotes(moteID string) {
+var referenceLinkTypes = []string{"depends_on", "blocks", "relates_to", "builds_on", "contradicts", "supersedes", "caused_by", "informed_by", "discovered_from"}
+
+// stripReferences removes moteID from every link slice of m and reports
+// whether anything changed.
+func stripReferences(m *Mote, moteID string) bool {
+	modified := false
+	for _, lt := range referenceLinkTypes {
+		slice := GetLinkSlice(m, lt)
+		if sliceContains(slice, moteID) {
+			SetLinkSlice(m, lt, sliceRemove(slice, moteID))
+			modified = true
+		}
+	}
+	return modified
+}
+
+// removeReferencesFromOtherMotes removes moteID from all link slices of other
+// motes. The scan runs unlocked; each mote that needs a change is re-read and
+// rewritten under its own mote lock, so a concurrent Update is not lost.
+// It returns the failures (one per mote still referencing moteID), joined.
+func (mm *MoteManager) removeReferencesFromOtherMotes(moteID string) error {
 	motes, err := mm.ReadAllParallel()
 	if err != nil {
-		return
+		return fmt.Errorf("scan motes: %w", err)
 	}
-
-	linkTypes := []string{"depends_on", "blocks", "relates_to", "builds_on", "contradicts", "supersedes", "caused_by", "informed_by", "discovered_from"}
-
+	var errs []error
 	for _, m := range motes {
-		modified := false
-		for _, lt := range linkTypes {
-			slice := GetLinkSlice(m, lt)
-			if sliceContains(slice, moteID) {
-				SetLinkSlice(m, lt, sliceRemove(slice, moteID))
-				modified = true
-			}
-		}
-		if modified {
-			if data, err := SerializeMote(m); err == nil {
-				if path, err := mm.moteFilePath(m.ID); err == nil {
-					_ = AtomicWrite(path, data, 0644)
-				}
+		if stripReferences(m, moteID) {
+			if err := mm.removeReferencesLocked(m.ID, moteID); err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", m.ID, err))
 			}
 		}
 	}
+	return errors.Join(errs...)
+}
+
+func (mm *MoteManager) removeReferencesLocked(id, moteID string) error {
+	path, err := mm.moteFilePath(id)
+	if err != nil {
+		return err
+	}
+	lock, err := mm.LockMote(id)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Unlock() }()
+
+	m, err := ParseMote(path)
+	if err != nil {
+		return err
+	}
+	if !stripReferences(m, moteID) {
+		return nil
+	}
+	data, err := SerializeMote(m)
+	if err != nil {
+		return err
+	}
+	return AtomicWrite(path, data, 0644)
 }
 
 // Restore moves a mote from trash/ back to nodes/.
@@ -2133,26 +2223,44 @@ func (mm *MoteManager) UnlinkWithMoteLocks(sourceID, linkType, targetID string, 
 // read-modify-write of the file's current content (so it cannot lose a
 // concurrent Update). Safe to call while holding the ops lock.
 func (mm *MoteManager) AppendBody(moteID, suffix string) error {
+	_, err := mm.appendBody(moteID, suffix, "")
+	return err
+}
+
+// AppendBodyIfAbsent is AppendBody, but skips the append when the body
+// (read under the mote lock) already contains marker. It reports whether it
+// appended.
+func (mm *MoteManager) AppendBodyIfAbsent(moteID, suffix, marker string) (bool, error) {
+	return mm.appendBody(moteID, suffix, marker)
+}
+
+func (mm *MoteManager) appendBody(moteID, suffix, marker string) (bool, error) {
 	filePath, err := mm.moteFilePath(moteID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	lock, err := mm.LockMote(moteID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer func() { _ = lock.Unlock() }()
 
 	m, err := ParseMote(filePath)
 	if err != nil {
-		return err
+		return false, err
+	}
+	if marker != "" && strings.Contains(m.Body, marker) {
+		return false, nil
 	}
 	m.Body += suffix
 	data, err := SerializeMote(m)
 	if err != nil {
-		return err
+		return false, err
 	}
-	return AtomicWrite(filePath, data, 0644)
+	if err := AtomicWrite(filePath, data, 0644); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // MoteSnapshot captures the state of a mote at a point in time.
