@@ -2,6 +2,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -31,6 +32,8 @@ func init() {
 	doctorCmd.Flags().String("projects-root", "", "root directory to scan for sibling projects (default: parent of current project)")
 	doctorCmd.Flags().Bool("fix", false, "Repair mote-managed git-hook drift and instruction-doc divergence in place")
 	doctorCmd.Flags().Bool("verbose", false, "Print per-section status lines for the instruction-doc reconciliation check")
+	doctorCmd.Flags().Bool("strict", false, "Also exit 1 when advisory findings (stale, isolated, overloaded_tag, ...) are present")
+	doctorCmd.Flags().Bool("json", false, "Output findings as JSON (shape doctor.report.v1)")
 }
 
 // extractMotePrefix returns the project prefix of a mote ID (e.g. "turingpi" from "turingpi-Txxx").
@@ -75,9 +78,153 @@ type doctorIssue struct {
 	Category string
 	MoteID   string
 	Detail   string
+	// Severity is one of severityError / severityAdvisory.
+	// runDoctor fills it in via doctorSeverity before rendering; the exit
+	// code is always derived from Category, never from this field.
+	Severity string
+}
+
+// Severity tiers (STORY-DOC-001).
+const (
+	severityError    = "error"    // integrity failure: exit 1
+	severityAdvisory = "advisory" // housekeeping: exit 0 (exit 1 with --strict)
+)
+
+// doctorSeverityByCategory classifies every finding category doctor emits.
+var doctorSeverityByCategory = map[string]string{
+	// Integrity errors.
+	"broken_link":             severityError,
+	"circular_dep":            severityError,
+	"orphaned_edge":           severityError, // only genuinely missing local targets
+	"unsafe_path":             severityError, // emitted by the instruction-doc check (STORY-HARD-003)
+	"git_hook_drift":          severityError,
+	"instruction_doc_drift":   severityError,
+	"undocumented_json_shape": severityError,
+	"json_schema_doc_missing": severityError,
+	// Advisories.
+	"stale":             severityAdvisory,
+	"isolated":          severityAdvisory,
+	"overloaded_tag":    severityAdvisory,
+	"bloat":             severityAdvisory,
+	"contradiction":     severityAdvisory,
+	"deprecated_dep":    severityAdvisory,
+	"test_mote":         severityAdvisory,
+	"cross_project_ref": severityAdvisory,
+	// Failure reports from the --fix / hook-classification paths: a repair
+	// or check that could not run is an error, not a note.
+	"git_hook_fix":        severityError,
+	"instruction_doc_fix": severityError,
+	"git_hook_check":      severityError,
+}
+
+// doctorSeverity returns the severity of a finding category. Unknown or new
+// categories default to severityError: a check that was added without being
+// classified must fail loudly rather than be silently ignored by CI gates.
+func doctorSeverity(category string) string {
+	if sev, ok := doctorSeverityByCategory[category]; ok {
+		return sev
+	}
+	return severityError
+}
+
+// doctorExitCode maps findings to the process exit code: 1 when any error
+// finding exists (or, with strict, any advisory finding), otherwise 0.
+func doctorExitCode(issues []doctorIssue, strict bool) int {
+	for _, iss := range issues {
+		switch doctorSeverity(iss.Category) {
+		case severityError:
+			return 1
+		case severityAdvisory:
+			if strict {
+				return 1
+			}
+		}
+	}
+	return 0
+}
+
+// DoctorFinding is one entry of the doctor.report.v1 JSON shape.
+type DoctorFinding struct {
+	Severity string `json:"severity"`
+	Category string `json:"category"`
+	MoteID   string `json:"mote_id"`
+	Detail   string `json:"detail"`
+}
+
+// DoctorSummary holds per-severity counts for doctor.report.v1.
+type DoctorSummary struct {
+	Errors     int `json:"errors"`
+	Advisories int `json:"advisories"`
+	Total      int `json:"total"`
+}
+
+// DoctorOutput is the doctor.report.v1 JSON shape (docs/JSON_SCHEMA.md §4.10).
+type DoctorOutput struct {
+	Status   string          `json:"status"` // "pass" or "fail"
+	ExitCode int             `json:"exit_code"`
+	Strict   bool            `json:"strict"`
+	Summary  DoctorSummary   `json:"summary"`
+	Findings []DoctorFinding `json:"findings"`
+	Warnings []string        `json:"warnings"`
+}
+
+// buildDoctorOutput assembles the JSON report. Findings and warnings are
+// always non-nil so they serialize as [] rather than null.
+func buildDoctorOutput(issues []doctorIssue, warnings []string, strict bool) DoctorOutput {
+	out := DoctorOutput{
+		Strict:   strict,
+		Findings: make([]DoctorFinding, 0, len(issues)),
+		Warnings: warnings,
+	}
+	if out.Warnings == nil {
+		out.Warnings = []string{}
+	}
+	for _, iss := range issues {
+		sev := doctorSeverity(iss.Category)
+		out.Findings = append(out.Findings, DoctorFinding{Severity: sev, Category: iss.Category, MoteID: iss.MoteID, Detail: iss.Detail})
+		switch sev {
+		case severityError:
+			out.Summary.Errors++
+		case severityAdvisory:
+			out.Summary.Advisories++
+		}
+	}
+	out.Summary.Total = len(issues)
+	out.ExitCode = doctorExitCode(issues, strict)
+	out.Status = "pass"
+	if out.ExitCode != 0 {
+		out.Status = "fail"
+	}
+	return out
+}
+
+// renderDoctorJSON marshals the report, wrapping it in the schema envelope
+// when MOTE_JSON_ENVELOPE=1 (same contract as emitLsJSON).
+func renderDoctorJSON(out DoctorOutput) ([]byte, error) {
+	if jsonenv.Mode() == jsonenv.ModeEnvelope {
+		return json.MarshalIndent(jsonenv.Wrap(out), "", "  ")
+	}
+	jsonenv.EmitDeprecationNotice(os.Stderr)
+	return json.MarshalIndent(out, "", "  ")
+}
+
+func printDoctorTable(issues []doctorIssue) {
+	fmt.Printf("%-16s  %-26s  %s\n", "ISSUE", "MOTE", "DETAIL")
+	fmt.Println(strings.Repeat("-", 80))
+	for _, iss := range issues {
+		fmt.Printf("%-16s  %-26s  %s\n", iss.Category, iss.MoteID, iss.Detail)
+	}
 }
 
 func runDoctor(cmd *cobra.Command, args []string) error {
+	jsonFlag, _ := cmd.Flags().GetBool("json")
+	strict, _ := cmd.Flags().GetBool("strict")
+	mode, err := outputMode(jsonFlag)
+	if err != nil {
+		return err
+	}
+	jsonOut := mode == ModeJSON
+
 	root := mustFindRoot()
 	cfg, err := core.LoadConfig(root)
 	if err != nil {
@@ -131,6 +278,10 @@ func runDoctor(cmd *cobra.Command, args []string) error {
 	verbose, _ := cmd.Flags().GetBool("verbose")
 	driftIssues, fixedPaths := runGithookDriftCheck(cwd, fix)
 	for _, p := range fixedPaths {
+		if jsonOut {
+			fmt.Fprintln(os.Stderr, format.Pass(fmt.Sprintf("Fixed git-hook drift: %s", p)))
+			continue
+		}
 		fmt.Println(format.Pass(fmt.Sprintf("Fixed git-hook drift: %s", p)))
 	}
 	issues = append(issues, driftIssues...)
@@ -138,32 +289,63 @@ func runDoctor(cmd *cobra.Command, args []string) error {
 	// STORY-DIVRG-001: instruction-doc reconciliation. Compare H2 sections
 	// declared in .memory/config.yaml across CLAUDE.md/AGENTS.md/CODEX.md/
 	// GEMINI.md. Honors the <!-- mote-doctor-divergence: ok --> marker.
-	docIssues := runInstructionDocsCheck(cwd, cfg.Doctor.InstructionDocs, fix, verbose)
+	// --verbose status lines go to stdout, so they are skipped in --json mode.
+	docIssues := runInstructionDocsCheck(cwd, cfg.Doctor.InstructionDocs, fix, verbose && !jsonOut)
 	issues = append(issues, docIssues...)
 
-	// Separate cross_project_ref advisories from integrity errors.
-	var errorIssues, crossRefs []doctorIssue
+	for i := range issues {
+		issues[i].Severity = doctorSeverity(issues[i].Category)
+	}
+	exitCode := doctorExitCode(issues, strict)
+
+	if jsonOut {
+		data, err := renderDoctorJSON(buildDoctorOutput(issues, advisories, strict))
+		if err != nil {
+			return fmt.Errorf("marshal json: %w", err)
+		}
+		fmt.Println(string(data))
+		if exitCode != 0 {
+			os.Exit(exitCode)
+		}
+		return nil
+	}
+
+	// Split findings by severity. cross_project_ref advisories get a compact
+	// grouped summary below instead of one row each.
+	var errorIssues, advisoryIssues, crossRefs []doctorIssue
 	for _, iss := range issues {
-		if iss.Category == "cross_project_ref" {
+		switch {
+		case iss.Category == "cross_project_ref":
 			crossRefs = append(crossRefs, iss)
-		} else {
+		case iss.Severity == severityError:
 			errorIssues = append(errorIssues, iss)
+		case iss.Severity == severityAdvisory:
+			advisoryIssues = append(advisoryIssues, iss)
 		}
 	}
 
-	if len(errorIssues) == 0 && len(crossRefs) == 0 {
+	if len(issues) == 0 {
 		fmt.Println(format.Pass("No issues found. Graph is healthy."))
 	} else {
 		if len(errorIssues) > 0 {
-			fmt.Printf("%-16s  %-26s  %s\n", "ISSUE", "MOTE", "DETAIL")
-			fmt.Println(strings.Repeat("-", 80))
-			for _, iss := range errorIssues {
-				fmt.Printf("%-16s  %-26s  %s\n", iss.Category, iss.MoteID, iss.Detail)
-			}
+			fmt.Println("ERRORS (integrity failures, exit 1):")
+			printDoctorTable(errorIssues)
 			fmt.Println()
-			fmt.Println(format.Fail(fmt.Sprintf("%d issue(s) found.", len(errorIssues))))
+			fmt.Println(format.Fail(fmt.Sprintf("%d error(s) found.", len(errorIssues))))
 		} else {
-			fmt.Println("No integrity issues found.")
+			fmt.Println(format.Pass("No integrity errors found."))
+		}
+
+		if len(advisoryIssues) > 0 {
+			fmt.Println()
+			if strict {
+				fmt.Println("ADVISORIES (housekeeping, fail under --strict):")
+			} else {
+				fmt.Println("ADVISORIES (housekeeping, do not affect exit code; --strict to fail on them):")
+			}
+			printDoctorTable(advisoryIssues)
+			fmt.Println()
+			fmt.Println(format.Warn(fmt.Sprintf("%d advisory finding(s).", len(advisoryIssues))))
 		}
 
 		if len(crossRefs) > 0 {
@@ -203,8 +385,8 @@ func runDoctor(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	if len(errorIssues) > 0 {
-		os.Exit(1)
+	if exitCode != 0 {
+		os.Exit(exitCode)
 	}
 	return nil
 }
@@ -362,6 +544,10 @@ func runDoctorChecks(mm *core.MoteManager, im *core.IndexManager, idx *core.Edge
 		}
 	}
 
+	// crossRefSeen records (source|target) pairs already reported as
+	// cross_project_ref so the edge-index pass does not duplicate them.
+	crossRefSeen := map[string]bool{}
+
 	// Collect motes as a slice for ordered iteration
 	var motes []*core.Mote
 	for _, m := range moteMap {
@@ -378,6 +564,7 @@ func runDoctorChecks(mm *core.MoteManager, im *core.IndexManager, idx *core.Edge
 					if prefix != "" && !knownPrefixes[prefix] {
 						// Target belongs to a project not loaded in this context.
 						// Report as advisory rather than an integrity error.
+						crossRefSeen[m.ID+"|"+target] = true
 						issues = append(issues, doctorIssue{
 							Category: "cross_project_ref",
 							MoteID:   m.ID,
@@ -506,12 +693,41 @@ func runDoctorChecks(mm *core.MoteManager, im *core.IndexManager, idx *core.Edge
 			trashedSet[m.ID] = true
 		}
 	}
+	// A target that lives in the global store is not orphaned, and neither is
+	// one whose project prefix is not loaded (it is a cross-project reference,
+	// the same advisory the frontmatter path above emits). Global IDs are
+	// loaded lazily, only when an edge endpoint is unresolved.
+	var globalIDs map[string]bool
+	inGlobal := func(id string) bool {
+		if globalIDs == nil {
+			globalIDs = map[string]bool{}
+			for _, gm := range mm.ReadGlobalMotes() {
+				globalIDs[gm.ID] = true
+			}
+		}
+		return globalIDs[id]
+	}
 	for _, e := range idx.Edges {
 		if e.EdgeType == "concept_ref" {
 			continue
 		}
 		for _, id := range []string{e.Source, e.Target} {
 			if _, ok := moteMap[id]; ok {
+				continue
+			}
+			if inGlobal(id) {
+				continue
+			}
+			if prefix := extractMotePrefix(id); prefix != "" && !knownPrefixes[prefix] {
+				// Skip if the frontmatter path already reported this link.
+				if !crossRefSeen[e.Source+"|"+id] {
+					crossRefSeen[e.Source+"|"+id] = true
+					issues = append(issues, doctorIssue{
+						Category: "cross_project_ref",
+						MoteID:   e.Source,
+						Detail:   fmt.Sprintf("%s target %s is in another project (run --cross-project to validate)", e.EdgeType, id),
+					})
+				}
 				continue
 			}
 			detail := fmt.Sprintf("edge %s->%s (%s): %s", e.Source, e.Target, e.EdgeType, id)
@@ -558,9 +774,35 @@ func runDoctorChecks(mm *core.MoteManager, im *core.IndexManager, idx *core.Edge
 	// docs/JSON_SCHEMA.md actually documents. Missing docs → one finding;
 	// individual missing shape names → one finding each. Both are integrity
 	// errors that push doctor's exit code to 1.
-	issues = append(issues, jsonSchemaDocDrift(jsonSchemaDocPath(), jsonenv.RegisteredShapes())...)
+	// Only meaningful inside the motes source tree; consumer projects have no
+	// docs/JSON_SCHEMA.md of their own, so the check is skipped there.
+	if isMotesSourceTree(".") {
+		issues = append(issues, jsonSchemaDocDrift(jsonSchemaDocPath(), jsonenv.RegisteredShapes())...)
+	}
 
 	return issues
+}
+
+// isMotesSourceTree reports whether dir is the root of the motes source
+// checkout: go.mod declares `module motes` and internal/jsonenv exists.
+func isMotesSourceTree(dir string) bool {
+	body, err := os.ReadFile(filepath.Join(dir, "go.mod"))
+	if err != nil {
+		return false
+	}
+	isMotes := false
+	for _, line := range strings.Split(string(body), "\n") {
+		f := strings.Fields(line)
+		if len(f) == 2 && f[0] == "module" && f[1] == "motes" {
+			isMotes = true
+			break
+		}
+	}
+	if !isMotes {
+		return false
+	}
+	info, err := os.Stat(filepath.Join(dir, "internal", "jsonenv"))
+	return err == nil && info.IsDir()
 }
 
 // jsonSchemaDocPath resolves docs/JSON_SCHEMA.md relative to the current
