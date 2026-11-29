@@ -4,6 +4,7 @@ package core
 import (
 	"fmt"
 	"os"
+	"reflect"
 	"regexp"
 	"strings"
 	"time"
@@ -169,7 +170,30 @@ type Mote struct {
 	// `--metadata-field` / `--has-metadata-key` query surface (STORY-MQRY-001).
 	// Not serialized.
 	RawFrontmatter map[string]any `yaml:"-" json:"-"`
+
+	// extra holds frontmatter keys that are not typed fields of Mote, as
+	// alternating key/value nodes in their original order. SerializeMote
+	// appends them after the known fields so custom keys survive a re-save.
+	extra []*yaml.Node
 }
+
+// knownFrontmatterKeys is the set of YAML keys backed by typed Mote fields.
+var knownFrontmatterKeys = func() map[string]bool {
+	keys := map[string]bool{}
+	t := reflect.TypeOf(Mote{})
+	for i := 0; i < t.NumField(); i++ {
+		tag := t.Field(i).Tag.Get("yaml")
+		if tag == "-" || !t.Field(i).IsExported() {
+			continue
+		}
+		name, _, _ := strings.Cut(tag, ",")
+		if name == "" {
+			name = strings.ToLower(t.Field(i).Name)
+		}
+		keys[name] = true
+	}
+	return keys
+}()
 
 type frontmatterParts struct {
 	frontmatter string
@@ -247,15 +271,28 @@ func ParseMote(path string) (*Mote, error) {
 	if parts == nil {
 		return nil, fmt.Errorf("no frontmatter in %s", path)
 	}
-	var m Mote
-	if err := yaml.Unmarshal([]byte(parts.frontmatter), &m); err != nil {
+	// Parse the frontmatter once into a node tree, then decode it into the
+	// typed struct and the schema-agnostic map (which distinguishes `key: ""`
+	// from a missing key; typed omitempty fields collapse both to zero).
+	var doc yaml.Node
+	if err := yaml.Unmarshal([]byte(parts.frontmatter), &doc); err != nil {
 		return nil, fmt.Errorf("bad frontmatter in %s: %w", path, err)
 	}
-	// Capture the schema-agnostic view of the frontmatter for metadata queries.
-	// This is the only way to distinguish `key: ""` from a missing key (typed
-	// fields with omitempty collapse both to Go's zero value).
-	if err := yaml.Unmarshal([]byte(parts.frontmatter), &m.RawFrontmatter); err != nil {
-		return nil, fmt.Errorf("bad frontmatter in %s: %w", path, err)
+	var m Mote
+	if doc.Kind != 0 {
+		if err := doc.Decode(&m); err != nil {
+			return nil, fmt.Errorf("bad frontmatter in %s: %w", path, err)
+		}
+		if err := doc.Decode(&m.RawFrontmatter); err != nil {
+			return nil, fmt.Errorf("bad frontmatter in %s: %w", path, err)
+		}
+		if root := doc.Content[0]; root.Kind == yaml.MappingNode {
+			for i := 0; i+1 < len(root.Content); i += 2 {
+				if !knownFrontmatterKeys[root.Content[i].Value] {
+					m.extra = append(m.extra, root.Content[i], root.Content[i+1])
+				}
+			}
+		}
 	}
 	m.Body = parts.body
 	m.FilePath = path
@@ -272,6 +309,13 @@ func SerializeMote(m *Mote) ([]byte, error) {
 	var buf strings.Builder
 	buf.WriteString("---\n")
 	buf.Write(yamlBytes)
+	if len(m.extra) > 0 {
+		extraBytes, err := yaml.Marshal(&yaml.Node{Kind: yaml.MappingNode, Content: m.extra})
+		if err != nil {
+			return nil, fmt.Errorf("marshal custom frontmatter keys: %w", err)
+		}
+		buf.Write(extraBytes)
+	}
 	buf.WriteString("---\n")
 	if m.Body != "" {
 		buf.WriteString(m.Body)

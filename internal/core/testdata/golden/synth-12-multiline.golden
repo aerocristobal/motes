@@ -1,0 +1,30 @@
+---
+id: motes-Synth12
+type: decision
+status: active
+title: Multi-line values
+tags: []
+weight: 1
+origin: ""
+action: |
+    First line of action.
+    Second line: with colon.
+
+    Fourth line after blank.
+created_at: 0001-01-01T00:00:00Z
+last_accessed: null
+access_count: 0
+depends_on: []
+blocks: []
+relates_to: []
+builds_on: []
+contradicts: []
+supersedes: []
+caused_by: []
+informed_by: []
+source_issue: owner/repo#42
+---
+
+Body line 1
+
+Body line 3

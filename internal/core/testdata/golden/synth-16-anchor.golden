@@ -1,0 +1,29 @@
+---
+id: motes-Synth16
+type: anchor
+status: active
+title: Anchor with strata
+tags: []
+weight: 0
+origin: ""
+created_at: 0001-01-01T00:00:00Z
+last_accessed: null
+access_count: 0
+depends_on: []
+blocks: []
+relates_to: []
+builds_on: []
+contradicts: []
+supersedes: []
+caused_by: []
+informed_by: []
+strata_corpus: example-corpus
+strata_query_hint: how does it work
+strata_query_count: 4
+strata_last_queried: 2025-07-01T08:00:00Z
+code_file_paths:
+    - internal/core/mote.go
+    - cmd/mote/main.go
+---
+
+Anchor body.

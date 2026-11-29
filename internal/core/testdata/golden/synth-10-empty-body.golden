@@ -1,0 +1,21 @@
+---
+id: motes-Synth10
+type: context
+status: active
+title: Empty body
+tags:
+    - x
+weight: 0.5
+origin: ""
+created_at: 0001-01-01T00:00:00Z
+last_accessed: null
+access_count: 0
+depends_on: []
+blocks: []
+relates_to: []
+builds_on: []
+contradicts: []
+supersedes: []
+caused_by: []
+informed_by: []
+---

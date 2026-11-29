@@ -1,0 +1,25 @@
+---
+id: motes-Synth18
+type: context
+status: archived
+title: Soft deleted
+tags: []
+weight: 0.333333
+origin: ""
+created_at: 0001-01-01T00:00:00Z
+last_accessed: null
+access_count: 0
+depends_on: []
+blocks: []
+relates_to: []
+builds_on: []
+contradicts: []
+supersedes: []
+caused_by: []
+informed_by: []
+deleted_at: 2025-08-01T00:00:00Z
+---
+
+Body with trailing blank lines.
+
+
