@@ -113,6 +113,13 @@ type AccessBatchEntry struct {
 	Action string `json:"action,omitempty"`
 }
 
+// CountsAsAccess reports whether this entry is a genuine read that should
+// raise AccessCount and LastAccessed. Prime injections and inspect-only
+// traces are recorded but never count; legacy entries (no Action) are reads.
+func (e AccessBatchEntry) CountsAsAccess() bool {
+	return !e.Primed && e.Action != "read_execution"
+}
+
 // PrimeSessionStats records which motes were primed vs. actually accessed in a session.
 type PrimeSessionStats struct {
 	SessionAt      string   `json:"session_at"`
@@ -1409,7 +1416,9 @@ func (mm *MoteManager) prepareBatchForProcessing() (string, error) {
 }
 
 // processAndApplyBatch reads a batch file, groups entries by moteID, updates motes,
-// and removes the file. Returns (totalAccessCount, uniqueMoteCount).
+// and removes the file. Only entries that count as accesses (see
+// AccessBatchEntry.CountsAsAccess) touch motes; primed and inspect-only
+// entries are dropped. Returns (appliedAccessCount, uniqueMoteCount).
 func (mm *MoteManager) processAndApplyBatch(path string) (int, int) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -1429,6 +1438,9 @@ func (mm *MoteManager) processAndApplyBatch(path string) (int, int) {
 		}
 		var entry AccessBatchEntry
 		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			continue
+		}
+		if !entry.CountsAsAccess() {
 			continue
 		}
 		t, err := time.Parse(time.RFC3339, entry.AccessedAt)

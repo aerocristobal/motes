@@ -63,6 +63,22 @@ func runHookFlush(root string) error {
 	return nil
 }
 
+// collectSessionMoteIDs returns the deduplicated IDs, in first-seen order, of
+// motes the agent genuinely read this session. Primed and inspect-only
+// entries are excluded.
+func collectSessionMoteIDs(entries []core.AccessBatchEntry) []string {
+	var ids []string
+	seen := map[string]bool{}
+	for _, e := range entries {
+		if !e.CountsAsAccess() || seen[e.MoteID] {
+			continue
+		}
+		seen[e.MoteID] = true
+		ids = append(ids, e.MoteID)
+	}
+	return ids
+}
+
 func runSessionEndInner(out io.Writer) error {
 	root := mustFindRoot()
 
@@ -79,12 +95,11 @@ func runSessionEndInner(out io.Writer) error {
 	hadOutput := false
 
 	// Read access batch BEFORE flush to capture session mote IDs and prime hit data
-	var sessionMoteIDs []string
 	primedSet := map[string]bool{}
 	accessedSet := map[string]bool{}
+	var entries []core.AccessBatchEntry
 	batchPath := filepath.Join(root, ".access_batch.jsonl")
 	if batchData, err := os.ReadFile(batchPath); err == nil && len(batchData) > 0 {
-		seen := map[string]bool{}
 		for _, line := range strings.Split(strings.TrimSpace(string(batchData)), "\n") {
 			if line == "" {
 				continue
@@ -98,12 +113,10 @@ func runSessionEndInner(out io.Writer) error {
 			} else {
 				accessedSet[entry.MoteID] = true
 			}
-			if !seen[entry.MoteID] {
-				seen[entry.MoteID] = true
-				sessionMoteIDs = append(sessionMoteIDs, entry.MoteID)
-			}
+			entries = append(entries, entry)
 		}
 	}
+	sessionMoteIDs := collectSessionMoteIDs(entries)
 
 	// Flush access batch
 	accessCount, moteCount, err := mm.FlushAccessBatchStats()
