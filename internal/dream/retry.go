@@ -2,6 +2,7 @@
 package dream
 
 import (
+	"regexp"
 	"strings"
 	"time"
 )
@@ -59,23 +60,36 @@ func (rp *RetryPolicy) backoff(attempt int) time.Duration {
 	return delay
 }
 
-// transientIndicators are substrings in error messages that indicate retryable failures.
-var transientIndicators = []string{"429", "500", "502", "503", "rate limit", "timeout"}
+// transientStatusRe matches retryable HTTP status codes as standalone tokens,
+// so "4000 RPM", ":4000" or "14000 tokens" are not mistaken for 400/500.
+var transientStatusRe = regexp.MustCompile(`\b(429|500|502|503)\b`)
 
-// nonRetryableIndicators are substrings that indicate permanent failures.
+// transientWords are substrings in error messages that indicate retryable failures.
+var transientWords = []string{"rate limit", "timeout"}
+
+// permanentIndicators are substrings that are definitive permanent verdicts.
 // Includes Gemini safety/recitation blocks — retrying won't change the verdict.
-var nonRetryableIndicators = []string{"400", "401", "403", "404", "gemini response blocked"}
+var permanentIndicators = []string{"gemini response blocked"}
 
 // IsTransientError returns true if the error looks like a transient API failure.
+//
+// Ordering: a definitive permanent verdict ("gemini response blocked") wins
+// first, since its message can embed arbitrary text; then transient signals
+// (standalone 429/500/502/503, "rate limit", "timeout") are checked; anything
+// else, including permanent status codes (400/401/403/404) and unknown
+// errors, is permanent and not retried.
 func IsTransientError(err error) bool {
 	msg := strings.ToLower(err.Error())
-	for _, ind := range nonRetryableIndicators {
+	for _, ind := range permanentIndicators {
 		if strings.Contains(msg, ind) {
 			return false
 		}
 	}
-	for _, ind := range transientIndicators {
-		if strings.Contains(msg, ind) {
+	if transientStatusRe.MatchString(msg) {
+		return true
+	}
+	for _, w := range transientWords {
+		if strings.Contains(msg, w) {
 			return true
 		}
 	}
