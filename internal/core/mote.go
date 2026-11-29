@@ -289,7 +289,7 @@ func ParseMote(path string) (*Mote, error) {
 		if root := doc.Content[0]; root.Kind == yaml.MappingNode {
 			for i := 0; i+1 < len(root.Content); i += 2 {
 				if !knownFrontmatterKeys[root.Content[i].Value] {
-					m.extra = append(m.extra, root.Content[i], root.Content[i+1])
+					m.extra = append(m.extra, selfContainedNode(root.Content[i], 0), selfContainedNode(root.Content[i+1], 0))
 				}
 			}
 		}
@@ -321,4 +321,74 @@ func SerializeMote(m *Mote) ([]byte, error) {
 		buf.WriteString(m.Body)
 	}
 	return []byte(buf.String()), nil
+}
+
+// maxAliasDepth bounds alias resolution so a self-referential anchor cannot
+// recurse forever.
+const maxAliasDepth = 64
+
+// selfContainedNode returns a deep copy of n that does not depend on anchors
+// elsewhere in the document: alias nodes are replaced by copies of their
+// targets, merge keys (<<) are expanded in place, and anchors are dropped.
+// Extra frontmatter keys are re-emitted apart from the typed fields, so an
+// alias to (or an anchor inside) another key would otherwise fail to re-parse.
+func selfContainedNode(n *yaml.Node, depth int) *yaml.Node {
+	if n == nil {
+		return nil
+	}
+	if n.Kind == yaml.AliasNode {
+		if n.Alias == nil || depth >= maxAliasDepth {
+			return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!null"}
+		}
+		return selfContainedNode(n.Alias, depth+1)
+	}
+	c := *n
+	c.Anchor = ""
+	c.Alias = nil
+	c.Content = nil
+	if n.Kind != yaml.MappingNode {
+		for _, ch := range n.Content {
+			c.Content = append(c.Content, selfContainedNode(ch, depth))
+		}
+		return &c
+	}
+
+	// Mapping: copy explicit pairs first, then fill in merged keys that the
+	// mapping does not define itself (earlier merge sources win).
+	have := map[string]bool{}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if !isMergeKey(n.Content[i]) {
+			have[n.Content[i].Value] = true
+		}
+	}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		k, v := n.Content[i], n.Content[i+1]
+		if !isMergeKey(k) {
+			c.Content = append(c.Content, selfContainedNode(k, depth), selfContainedNode(v, depth))
+			continue
+		}
+		var sources []*yaml.Node
+		resolved := selfContainedNode(v, depth)
+		if resolved.Kind == yaml.SequenceNode {
+			sources = resolved.Content
+		} else {
+			sources = []*yaml.Node{resolved}
+		}
+		for _, src := range sources {
+			if src.Kind != yaml.MappingNode {
+				continue
+			}
+			for j := 0; j+1 < len(src.Content); j += 2 {
+				if mk := src.Content[j].Value; !have[mk] {
+					have[mk] = true
+					c.Content = append(c.Content, src.Content[j], src.Content[j+1])
+				}
+			}
+		}
+	}
+	return &c
+}
+
+func isMergeKey(k *yaml.Node) bool {
+	return k.Kind == yaml.ScalarNode && k.Tag == "!!merge"
 }

@@ -3,6 +3,7 @@ package core
 
 import (
 	"bytes"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -57,6 +58,15 @@ func migrateBM25Thresholds(data []byte) ([]byte, bool) {
 	if len(edits) == 0 {
 		return data, false
 	}
+
+	// Apply right-to-left within a line so a replacement that changes the
+	// token length cannot shift the columns of edits still to be applied.
+	sort.SliceStable(edits, func(i, j int) bool {
+		if edits[i].line != edits[j].line {
+			return edits[i].line < edits[j].line
+		}
+		return edits[i].col > edits[j].col
+	})
 
 	lines := bytes.SplitAfter(data, []byte("\n"))
 	for _, e := range edits {
