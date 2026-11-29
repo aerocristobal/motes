@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"motes/internal/core"
@@ -169,8 +170,19 @@ func loadMoteBM25(root string) (*strata.BM25Index, error) {
 	if err != nil {
 		return nil, fmt.Errorf("rebuild stale BM25 index: %w", err)
 	}
-	return rebuildMoteBM25Index(root, motes)
+	rebuilt, err := rebuildMoteBM25Index(root, motes)
+	if rebuilt != nil {
+		if err != nil {
+			warnBM25PersistOnce.Do(func() {
+				fmt.Fprintf(os.Stderr, "warning: BM25 index rebuilt in memory but not saved: %v\n", err)
+			})
+		}
+		return rebuilt, nil
+	}
+	return nil, err
 }
+
+var warnBM25PersistOnce sync.Once
 
 // bm25TextSearcher adapts *strata.BM25Index to core.TextSearcher.
 type bm25TextSearcher struct {
@@ -215,10 +227,8 @@ func rebuildMoteBM25Index(root string, motes []*core.Mote) (*strata.BM25Index, e
 	if err != nil {
 		return nil, err
 	}
-	if err := core.NewMoteBM25Manager(root).SaveRaw(data); err != nil {
-		return nil, err
-	}
-	return idx, nil
+	// On a persist failure the built index is still returned alongside the error.
+	return idx, core.NewMoteBM25Manager(root).SaveRaw(data)
 }
 
 // appendAutoLinks BM25-searches allMotes for matches to m's title+body,

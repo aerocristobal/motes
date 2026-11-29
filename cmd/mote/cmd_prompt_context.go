@@ -67,7 +67,7 @@ func runPromptContext(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 
-	query := strings.Join(keywords, " ")
+	query := core.BM25QueryFromKeywords(keywords)
 	results := bm25Idx.Search(query, 5)
 
 	// Filter to score >= adaptive threshold and active motes, cap at 3
