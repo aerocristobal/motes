@@ -577,6 +577,7 @@ type UpdateOpts struct {
 	Action        *string
 	LastAccessed  *time.Time
 	AccessCount   *int
+	ExternalRefs  []ExternalRef // nil = no change, non-nil = replace
 
 	// Execution metadata (STORY-EXEC-001). Non-nil pointer = set/clear (empty string = clear).
 	ExecutionAgentType       *string
@@ -728,6 +729,9 @@ func (mm *MoteManager) updateUnlocked(moteID string, opts UpdateOpts) error {
 	// Capture claim state BEFORE applying changes so the "change after launch"
 	// audit flag reflects whether dispatch had already happened.
 	wasClaimed := m.ClaimedBy != ""
+	if opts.ExternalRefs != nil {
+		m.ExternalRefs = opts.ExternalRefs
+	}
 	if opts.ExecutionAgentType != nil {
 		if err := security.ValidateExecutionField("execution_agent_type", *opts.ExecutionAgentType); err != nil {
 			return err
@@ -820,6 +824,9 @@ func (mm *MoteManager) updateUnlocked(moteID string, opts UpdateOpts) error {
 	}
 	if opts.Action != nil {
 		changedFields = append(changedFields, "action")
+	}
+	if opts.ExternalRefs != nil {
+		changedFields = append(changedFields, "external_refs")
 	}
 	executionTouched := false
 	if opts.ExecutionAgentType != nil {
@@ -2208,26 +2215,44 @@ func (mm *MoteManager) UnlinkWithMoteLocks(sourceID, linkType, targetID string, 
 // read-modify-write of the file's current content (so it cannot lose a
 // concurrent Update). Safe to call while holding the ops lock.
 func (mm *MoteManager) AppendBody(moteID, suffix string) error {
+	_, err := mm.appendBody(moteID, suffix, "")
+	return err
+}
+
+// AppendBodyIfAbsent is AppendBody, but skips the append when the body
+// (read under the mote lock) already contains marker. It reports whether it
+// appended.
+func (mm *MoteManager) AppendBodyIfAbsent(moteID, suffix, marker string) (bool, error) {
+	return mm.appendBody(moteID, suffix, marker)
+}
+
+func (mm *MoteManager) appendBody(moteID, suffix, marker string) (bool, error) {
 	filePath, err := mm.moteFilePath(moteID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	lock, err := mm.LockMote(moteID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer func() { _ = lock.Unlock() }()
 
 	m, err := ParseMote(filePath)
 	if err != nil {
-		return err
+		return false, err
+	}
+	if marker != "" && strings.Contains(m.Body, marker) {
+		return false, nil
 	}
 	m.Body += suffix
 	data, err := SerializeMote(m)
 	if err != nil {
-		return err
+		return false, err
 	}
-	return AtomicWrite(filePath, data, 0644)
+	if err := AtomicWrite(filePath, data, 0644); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // MoteSnapshot captures the state of a mote at a point in time.

@@ -329,38 +329,12 @@ func ApplyVision(v Vision, mm *core.MoteManager, im *core.IndexManager, root str
 		if len(v.SourceMotes) == 0 || len(v.Tags) == 0 {
 			return fmt.Errorf("tag_refinement vision needs source motes and tags")
 		}
-		m, err := mm.Read(v.SourceMotes[0])
-		if err != nil {
-			return fmt.Errorf("read mote %s: %w", v.SourceMotes[0], err)
-		}
-		m.Tags = v.Tags
-		data, err := core.SerializeMote(m)
-		if err != nil {
-			return fmt.Errorf("serialize: %w", err)
-		}
-		path, err := mm.MoteFilePath(v.SourceMotes[0])
-		if err != nil {
-			return fmt.Errorf("get file path: %w", err)
-		}
-		return core.AtomicWrite(path, data, 0644)
+		return mm.Update(v.SourceMotes[0], core.UpdateOpts{Tags: v.Tags})
 	case "compression":
 		if len(v.SourceMotes) == 0 || v.Rationale == "" {
 			return fmt.Errorf("compression vision needs source mote and rationale as compressed body")
 		}
-		m, err := mm.Read(v.SourceMotes[0])
-		if err != nil {
-			return fmt.Errorf("read mote %s: %w", v.SourceMotes[0], err)
-		}
-		m.Body = v.Rationale
-		data, err := core.SerializeMote(m)
-		if err != nil {
-			return fmt.Errorf("serialize: %w", err)
-		}
-		path, err := mm.MoteFilePath(v.SourceMotes[0])
-		if err != nil {
-			return fmt.Errorf("get file path: %w", err)
-		}
-		return core.AtomicWrite(path, data, 0644)
+		return mm.Update(v.SourceMotes[0], core.UpdateOpts{Body: &v.Rationale})
 	case "constellation":
 		if len(v.Tags) == 0 || len(v.SourceMotes) == 0 {
 			return fmt.Errorf("constellation vision needs tags and source motes")
@@ -583,22 +557,7 @@ func migrateLinks(mm *core.MoteManager, im *core.IndexManager, idx *core.EdgeInd
 
 // insertBodyRef appends a wiki-link to the source mote body if not already present.
 func insertBodyRef(mm *core.MoteManager, sourceID, targetID string) error {
-	m, err := mm.Read(sourceID)
-	if err != nil {
-		return fmt.Errorf("read mote %s: %w", sourceID, err)
-	}
 	ref := "[[" + targetID + "]]"
-	if strings.Contains(m.Body, ref) {
-		return nil
-	}
-	m.Body += "\nSee also: " + ref + "\n"
-	data, err := core.SerializeMote(m)
-	if err != nil {
-		return fmt.Errorf("serialize: %w", err)
-	}
-	path, err := mm.MoteFilePath(sourceID)
-	if err != nil {
-		return fmt.Errorf("get file path: %w", err)
-	}
-	return core.AtomicWrite(path, data, 0644)
+	_, err := mm.AppendBodyIfAbsent(sourceID, "\nSee also: "+ref+"\n", ref)
+	return err
 }
