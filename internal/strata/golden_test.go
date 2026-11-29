@@ -50,10 +50,17 @@ func loadJSONL[T any](t *testing.T, name string) []T {
 	return out
 }
 
-// precisionAt returns hits in the top-k divided by k, so short result lists
-// are penalised.
+// precisionAt returns hits in the top-k divided by min(k, |relevant|), so a
+// query with fewer than k relevant docs can still reach 1.0 (normalised P@k).
 func precisionAt(ranked []string, relevant map[string]bool, k int) float64 {
-	return float64(hitsAt(ranked, relevant, k)) / float64(k)
+	denom := k
+	if len(relevant) < denom {
+		denom = len(relevant)
+	}
+	if denom == 0 {
+		return 0
+	}
+	return float64(hitsAt(ranked, relevant, k)) / float64(denom)
 }
 
 // recallAt returns the fraction of relevant IDs found in the top-k.
@@ -129,13 +136,53 @@ func TestGoldenFixtureLoads(t *testing.T) {
 	t.Logf("fixture: %d docs, %d queries", len(docs), len(queries))
 }
 
-func TestGoldenRelevance(t *testing.T) {
+// "Before" metrics: measured on this fixture with the pre-fix formula
+// (BuildBM25Index stored count/|D| and Search applied length normalisation a
+// second time), using the same metric definitions as below (P@5 normalised by
+// min(5, |relevant|)). Neither metric may regress below these.
+const (
+	goldenBeforeP5  = 0.7425
+	goldenBeforeR10 = 0.9192
+	goldenMinP5     = 0.6
+	goldenMinR10    = 0.7
+	// goldenEps absorbs the 4-decimal rounding of the recorded "before" values.
+	goldenEps = 5e-5
+)
+
+func TestGoldenQueries_PrecisionAt5(t *testing.T) {
 	idx, queries, _ := goldenIndex(t)
-	p5, r10 := goldenMetrics(t, idx, queries, true)
-	t.Logf("mean P@5=%.4f mean R@10=%.4f over %d queries", p5, r10, len(queries))
-	// Phase 1: metrics are recorded only. The bars (P@5 >= 0.6, R@10 >= 0.7)
-	// are asserted once the BM25 formula is corrected.
-	if p5 < 0 || p5 > 1 || r10 < 0 || r10 > 1 {
-		t.Fatalf("metrics out of range: P@5=%v R@10=%v", p5, r10)
+	p5, _ := goldenMetrics(t, idx, queries, true)
+	t.Logf("mean normalised P@5=%.4f (before %.4f) over %d queries", p5, goldenBeforeP5, len(queries))
+	if p5 < goldenMinP5 {
+		t.Errorf("mean P@5 = %.4f, want >= %.2f", p5, goldenMinP5)
+	}
+	if p5 < goldenBeforeP5-goldenEps {
+		t.Errorf("mean P@5 regressed: %.4f < before %.4f", p5, goldenBeforeP5)
+	}
+}
+
+func TestGoldenQueries_RecallAt10(t *testing.T) {
+	idx, queries, _ := goldenIndex(t)
+	_, r10 := goldenMetrics(t, idx, queries, false)
+	t.Logf("mean R@10=%.4f (before %.4f) over %d queries", r10, goldenBeforeR10, len(queries))
+	if r10 < goldenMinR10 {
+		t.Errorf("mean R@10 = %.4f, want >= %.2f", r10, goldenMinR10)
+	}
+	if r10 < goldenBeforeR10-goldenEps {
+		t.Errorf("mean R@10 regressed: %.4f < before %.4f", r10, goldenBeforeR10)
+	}
+}
+
+func TestGoldenMetrics_Helpers(t *testing.T) {
+	rel := map[string]bool{"a": true, "b": true}
+	ranked := []string{"a", "x", "b", "y", "z"}
+	if got := precisionAt(ranked, rel, 5); got != 1.0 {
+		t.Errorf("normalised P@5 = %v, want 1.0 (2 of min(5,2))", got)
+	}
+	if got := recallAt(ranked, rel, 1); got != 0.5 {
+		t.Errorf("R@1 = %v, want 0.5", got)
+	}
+	if precisionAt(nil, map[string]bool{}, 5) != 0 || recallAt(nil, map[string]bool{}, 10) != 0 {
+		t.Error("empty relevant set must score 0")
 	}
 }

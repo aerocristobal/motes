@@ -263,6 +263,28 @@ type CrystallizeConfig struct {
 
 func intPtr(v int) *int { return &v }
 
+// BM25 score thresholds (STORY-BM25-001). Scores are standard BM25 on raw term
+// counts: a single query term scores about its idf (<= ~3.5 at N=50, ~5.9 at
+// N=550) in an average-length memory. Before the fix, scores were ~100x lower
+// for normal-length memories, so explicit min_score values written for the old
+// scale are far too low now (see mote doctor).
+const (
+	// DefaultContentSimilarityMinScore: dream.pre_scan.content_similarity.min_score.
+	// FindSimilar sums up to 8 distinctive terms; related golden-fixture pairs
+	// have p10 = 3.2. Also the sentinel the dream pre-scanner treats as "use
+	// the adaptive threshold".
+	DefaultContentSimilarityMinScore = 3.0
+	// DefaultLinkingMinScore: linking.min_score. Auto-link queries with the
+	// whole title+body, so scores sum over many terms; 6.0 exceeds the best
+	// single-term score (~idf <= 5.9) up to N~550, so one incidental shared
+	// word never links, while golden related pairs score >= 12.9.
+	DefaultLinkingMinScore = 6.0
+	// DefaultRetrievalMinRelevanceScore: strata.retrieval.min_relevance_score.
+	// Topic queries are short; 3.0 drops hits on a single common word
+	// (idf ~2.3 at 10% df) but keeps one moderately distinctive term.
+	DefaultRetrievalMinRelevanceScore = 3.0
+)
+
 // DefaultConfig returns the PRD-specified defaults for all configuration.
 func DefaultConfig() *Config {
 	return &Config{
@@ -344,7 +366,7 @@ func DefaultConfig() *Config {
 				ContentSimilarity: ContentSimilarityConfig{
 					Enabled:      true,
 					TopK:         3,
-					MinScore:     1.0,
+					MinScore:     DefaultContentSimilarityMinScore,
 					MaxTerms:     8,
 					PrimingBoost: 0.15,
 				},
@@ -358,7 +380,7 @@ func DefaultConfig() *Config {
 		},
 		Linking: LinkingConfig{
 			MaxAutoLinks: 5,
-			MinScore:     0.1,
+			MinScore:     DefaultLinkingMinScore,
 		},
 		Doctor: DoctorConfig{
 			MaxAvgLinks:   8.0,
@@ -373,7 +395,7 @@ func DefaultConfig() *Config {
 			},
 			Retrieval: RetrievalStrata{
 				DefaultTopK:       5,
-				MinRelevanceScore: 0.3,
+				MinRelevanceScore: DefaultRetrievalMinRelevanceScore,
 			},
 			ContextAugment: ContextAugConfig{
 				Enabled:           true,

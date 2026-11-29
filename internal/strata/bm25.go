@@ -16,14 +16,16 @@ type AdaptiveThresholds struct {
 
 // BM25Index holds precomputed term frequencies and IDF values for BM25 search.
 type BM25Index struct {
-	DocCount   int                  `json:"doc_count"`
-	AvgDocLen  float64              `json:"avg_doc_len"`
-	IDF        map[string]float64   `json:"idf"`
-	Docs       []BM25Doc            `json:"docs"`
-	Thresholds *AdaptiveThresholds  `json:"thresholds,omitempty"`
+	DocCount   int                 `json:"doc_count"`
+	AvgDocLen  float64             `json:"avg_doc_len"`
+	IDF        map[string]float64  `json:"idf"`
+	Docs       []BM25Doc           `json:"docs"`
+	Thresholds *AdaptiveThresholds `json:"thresholds,omitempty"`
 }
 
-// BM25Doc holds per-document term frequencies and length.
+// BM25Doc holds per-document raw term counts and length. TermFreq stores raw
+// counts (not count/|D|): Search and FindSimilar apply BM25 length
+// normalisation exactly once, via DocLen/AvgDocLen.
 type BM25Doc struct {
 	ChunkID  string             `json:"chunk_id"`
 	TermFreq map[string]float64 `json:"tf"`
@@ -73,9 +75,6 @@ func BuildBM25Index(chunks []Chunk) *BM25Index {
 				seen[token] = true
 			}
 		}
-		for term := range tf {
-			tf[term] /= float64(len(tokens))
-		}
 
 		idx.Docs = append(idx.Docs, BM25Doc{
 			ChunkID:  chunk.ID,
@@ -95,13 +94,29 @@ func BuildBM25Index(chunks []Chunk) *BM25Index {
 	return idx
 }
 
+// Threshold scale (STORY-BM25-001). Scores are standard BM25 on raw counts, so a
+// single query term contributes at most about idf(term) for an average-length
+// doc (idf <= maxIDF(N), e.g. 3.5 at N=50, 5.9 at N=550). Thresholds therefore
+// scale with maxIDF(N) via computeAdaptiveThresholds, anchored at the
+// reference corpus size.
+//
+//   - basePromptContext (3.0, ~0.86 x maxIDF(50)): two distinctive terms clear
+//     it even in a 200-word memory inside a corpus of ~60-word memories (each
+//     term then scores ~0.5 x idf, so two df=1 terms give ~1.0 x maxIDF).
+//     One common word ("update", df 10-15%, idf ~1.8-2.3, ~2.3 even with
+//     three mentions in a long memory) stays below.
+//   - baseContentSimilarity (3.0): FindSimilar sums up to 8 distinctive terms,
+//     so related motes typically score 3-35 on the golden fixture (p10 = 3.2);
+//     3.0 keeps ~90% of related pairs. Calibration (SetCalibration) refines it
+//     from observed scores.
+//   - Floors are 15% of base, as before, so tiny corpora keep a non-zero bar.
 const (
-	basePromptContext     = 2.0
-	baseContentSimilarity = 1.0
-	referenceCorpusSize   = 50
-	floorPromptContext    = 0.3
-	floorContentSimilarity = 0.15
-	ceilingMultiplier     = 3.0
+	basePromptContext      = 3.0
+	baseContentSimilarity  = 3.0
+	referenceCorpusSize    = 50
+	floorPromptContext     = 0.45
+	floorContentSimilarity = 0.45
+	ceilingMultiplier      = 3.0
 )
 
 // maxIDF returns the maximum possible IDF for a corpus of size n

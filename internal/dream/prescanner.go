@@ -17,7 +17,7 @@ import (
 // PreScanner deterministically identifies dream cycle candidates.
 type PreScanner struct {
 	moteManager  *core.MoteManager
-	indexManager  *core.IndexManager
+	indexManager *core.IndexManager
 	moteLoader   func() ([]*core.Mote, error) // optional override for dual-scope loading
 	root         string
 	config       core.DreamConfig
@@ -29,7 +29,7 @@ type PreScanner struct {
 func NewPreScanner(root string, mm *core.MoteManager, im *core.IndexManager, cfg core.DreamConfig) *PreScanner {
 	return &PreScanner{
 		moteManager:  mm,
-		indexManager:  im,
+		indexManager: im,
 		root:         root,
 		config:       cfg,
 	}
@@ -90,7 +90,10 @@ func (ps *PreScanner) Scan() (*ScanResult, error) {
 
 	var wg sync.WaitGroup
 	wg.Add(13)
-	go func() { defer wg.Done(); sr.ContentLinkCandidates = ps.findContentLinkCandidates(motes, idx, linkCandidates) }()
+	go func() {
+		defer wg.Done()
+		sr.ContentLinkCandidates = ps.findContentLinkCandidates(motes, idx, linkCandidates)
+	}()
 	go func() { defer wg.Done(); sr.ContradictionCandidates = ps.findContradictionCandidates(motes) }()
 	go func() { defer wg.Done(); sr.OverloadedTags = ps.findOverloadedTags(idx.TagStats) }()
 	go func() { defer wg.Done(); sr.StaleMotes = ps.findStaleMotes(candidateMotes) }()
@@ -470,7 +473,7 @@ func (ps *PreScanner) findContentLinkCandidates(motes []*core.Mote, idx *core.Ed
 	}
 	minScore := csCfg.MinScore
 	if minScore <= 0 {
-		minScore = 1.0
+		minScore = core.DefaultContentSimilarityMinScore
 	}
 	maxTerms := csCfg.MaxTerms
 	if maxTerms <= 0 {
@@ -505,7 +508,7 @@ func (ps *PreScanner) findContentLinkCandidates(motes []*core.Mote, idx *core.Ed
 	}
 
 	// Use adaptive threshold when config doesn't specify one
-	if minScore <= 0 || minScore == 1.0 {
+	if minScore <= 0 || minScore == core.DefaultContentSimilarityMinScore {
 		minScore = bm25Idx.ThresholdFor("content_similarity")
 	}
 
@@ -533,7 +536,7 @@ func (ps *PreScanner) findContentLinkCandidates(motes []*core.Mote, idx *core.Ed
 				A:          pk.a,
 				B:          pk.b,
 				Similarity: sr.Score,
-				Source:      "content_similarity",
+				Source:     "content_similarity",
 			})
 		}
 	}
@@ -568,7 +571,7 @@ func (ps *PreScanner) findMergeCandidates(motes []*core.Mote, idx *core.EdgeInde
 
 	minScore := csCfg.MinScore
 	if minScore <= 0 {
-		minScore = 1.0
+		minScore = core.DefaultContentSimilarityMinScore
 	}
 	multiplier := ps.config.PreScan.MergeSimilarityMultiplier
 	if multiplier <= 0 {
