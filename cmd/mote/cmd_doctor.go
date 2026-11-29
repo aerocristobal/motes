@@ -735,7 +735,7 @@ func runDoctorAdvisories(idx *core.EdgeIndex, moteMap map[string]*core.Mote, cfg
 	if len(moteMap) == 0 {
 		return nil
 	}
-	var advisories []string
+	advisories := runDoctorSignalAdvisories(cfg)
 
 	maxAvgLinks := cfg.Doctor.MaxAvgLinks
 	if maxAvgLinks <= 0 {
