@@ -315,7 +315,7 @@ func TestExtractKeywords(t *testing.T) {
 		input    string
 		expected []string
 	}{
-		{"feature/oauth-flow", []string{"feature", "oauth", "flow"}},
+		{"feature/oauth-flow", []string{"feature", "oauth-flow", "oauth", "flow"}}, // path segments split first; compound kept
 		{"the api is great", []string{"api", "great"}},
 		{"OAuth OAuth oauth", []string{"oauth"}}, // dedup
 		{"", nil},

@@ -358,16 +358,14 @@ func extractKeywords(s string) []string {
 	// Whitespace-delimited fields first, so a compound tag such as "session-end",
 	// "go1.25" or "read_cache" survives as a single token (ValidateTag allows
 	// [a-zA-Z0-9._-]). The compound is emitted before its alphanumeric parts.
-	for _, field := range strings.Fields(strings.ToLower(s)) {
-		field = strings.TrimFunc(field, func(r rune) bool {
-			return !unicode.IsLetter(r) && !unicode.IsDigit(r)
-		})
+	isSep := func(r rune) bool { return unicode.IsSpace(r) || r == '/' || r == '\\' }
+	isEdge := func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }
+	for _, field := range strings.FieldsFunc(strings.ToLower(s), isSep) {
+		field = strings.TrimFunc(field, isEdge)
 		if isCompoundToken(field) {
 			add(field)
 		}
-		for _, w := range strings.FieldsFunc(field, func(r rune) bool {
-			return !unicode.IsLetter(r) && !unicode.IsDigit(r)
-		}) {
+		for _, w := range strings.FieldsFunc(field, isEdge) {
 			add(w)
 		}
 	}
@@ -376,18 +374,39 @@ func extractKeywords(s string) []string {
 
 // isCompoundToken reports whether w is a single tag-shaped token (only
 // [a-z0-9._-]) that contains at least one joining character.
+// Abbreviations whose parts are all single characters ("e.g", "i.e") are not
+// compounds.
 func isCompoundToken(w string) bool {
-	joined := false
+	joined, hasLong := false, false
+	longPart := 0
 	for _, r := range w {
 		switch {
 		case r == '.' || r == '-' || r == '_':
 			joined = true
+			longPart = 0
 		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'):
+			longPart++
+			if longPart >= 2 {
+				hasLong = true
+			}
 		default:
 			return false
 		}
 	}
-	return joined
+	return joined && hasLong
+}
+
+// BM25QueryFromKeywords joins keywords into a BM25 query string. Compound
+// tokens are dropped because extractKeywords also emits their parts, and BM25
+// tokenizes on non-alphanumerics, so keeping both would double-count the parts.
+func BM25QueryFromKeywords(keywords []string) string {
+	terms := make([]string, 0, len(keywords))
+	for _, kw := range keywords {
+		if !isCompoundToken(kw) {
+			terms = append(terms, kw)
+		}
+	}
+	return strings.Join(terms, " ")
 }
 
 // KnownTagKeywords returns the keywords that are real tags of at least one
