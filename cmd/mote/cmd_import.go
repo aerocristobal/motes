@@ -113,7 +113,7 @@ func runImport(cmd *cobra.Command, args []string) error {
 			fmt.Printf("; imported %d memories", memCreated)
 		}
 		fmt.Println()
-		allMotes, _ := mm.ReadAllParallel()
+		allMotes, _ := readAllWithGlobal(mm)
 		if allMotes != nil {
 			_ = rebuildMoteBM25(root, allMotes)
 		}

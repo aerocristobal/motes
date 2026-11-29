@@ -4,6 +4,7 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -1117,7 +1118,9 @@ func queryStrataForChangedFiles(root string, changedFiles []string, cfg *core.Co
 	query := strings.Join(keywords, " ")
 	sm := strata.NewStrataManager(root, cfg.Strata)
 	results, err := sm.QueryAll(query, 3)
-	if err != nil {
+	if errors.Is(err, strata.ErrReingestRequired) {
+		fmt.Fprintln(os.Stderr, "warning:", err)
+	} else if err != nil {
 		return nil
 	}
 	return results

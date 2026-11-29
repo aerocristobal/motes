@@ -16,12 +16,19 @@ type AdaptiveThresholds struct {
 
 // BM25Index holds precomputed term frequencies and IDF values for BM25 search.
 type BM25Index struct {
+	Version    int                 `json:"version"`
 	DocCount   int                 `json:"doc_count"`
 	AvgDocLen  float64             `json:"avg_doc_len"`
 	IDF        map[string]float64  `json:"idf"`
 	Docs       []BM25Doc           `json:"docs"`
 	Thresholds *AdaptiveThresholds `json:"thresholds,omitempty"`
 }
+
+// CurrentBM25Version is the on-disk index format version. Version 2 stores raw
+// term counts (STORY-BM25-001); version 0/absent is the old count/|D| format.
+// Loaders rebuild any index whose Version differs, including newer ones:
+// indexes are derived data, so rebuilding loses nothing.
+const CurrentBM25Version = 2
 
 // BM25Doc holds per-document raw term counts and length. TermFreq stores raw
 // counts (not count/|D|): Search and FindSimilar apply BM25 length
@@ -54,10 +61,10 @@ type ChunkResult struct {
 // BuildBM25Index creates a BM25 index from chunks.
 func BuildBM25Index(chunks []Chunk) *BM25Index {
 	if len(chunks) == 0 {
-		return &BM25Index{IDF: map[string]float64{}}
+		return &BM25Index{Version: CurrentBM25Version, IDF: map[string]float64{}}
 	}
 
-	idx := &BM25Index{DocCount: len(chunks)}
+	idx := &BM25Index{Version: CurrentBM25Version, DocCount: len(chunks)}
 
 	totalLen := 0
 	docFreq := make(map[string]int)

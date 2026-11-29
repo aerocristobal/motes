@@ -145,7 +145,10 @@ func openEditor(path string) error {
 	return cmd.Run()
 }
 
-// loadMoteBM25 loads the persistent BM25 index from disk.
+// loadMoteBM25 loads the persistent BM25 index from disk. An index whose
+// Version differs from strata.CurrentBM25Version (older, missing or newer) is
+// rebuilt from local + global motes and persisted; a current index is returned
+// as-is without rewriting.
 func loadMoteBM25(root string) (*strata.BM25Index, error) {
 	bm25m := core.NewMoteBM25Manager(root)
 	data, err := bm25m.LoadRaw()
@@ -159,7 +162,14 @@ func loadMoteBM25(root string) (*strata.BM25Index, error) {
 	if err := json.Unmarshal(data, &idx); err != nil {
 		return nil, err
 	}
-	return &idx, nil
+	if idx.Version == strata.CurrentBM25Version {
+		return &idx, nil
+	}
+	motes, err := readAllWithGlobal(core.NewMoteManager(root))
+	if err != nil {
+		return nil, fmt.Errorf("rebuild stale BM25 index: %w", err)
+	}
+	return rebuildMoteBM25Index(root, motes)
 }
 
 // bm25TextSearcher adapts *strata.BM25Index to core.TextSearcher.
@@ -187,6 +197,12 @@ func loadTextSearcher(root string) core.TextSearcher {
 
 // rebuildMoteBM25 builds a BM25 index from motes and saves it to disk.
 func rebuildMoteBM25(root string, motes []*core.Mote) error {
+	_, err := rebuildMoteBM25Index(root, motes)
+	return err
+}
+
+// rebuildMoteBM25Index is rebuildMoteBM25 that also returns the built index.
+func rebuildMoteBM25Index(root string, motes []*core.Mote) (*strata.BM25Index, error) {
 	chunks := make([]strata.Chunk, len(motes))
 	for i, m := range motes {
 		chunks[i] = strata.Chunk{
@@ -197,10 +213,12 @@ func rebuildMoteBM25(root string, motes []*core.Mote) error {
 	idx := strata.BuildBM25Index(chunks)
 	data, err := json.Marshal(idx)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	bm25m := core.NewMoteBM25Manager(root)
-	return bm25m.SaveRaw(data)
+	if err := core.NewMoteBM25Manager(root).SaveRaw(data); err != nil {
+		return nil, err
+	}
+	return idx, nil
 }
 
 // appendAutoLinks BM25-searches allMotes for matches to m's title+body,

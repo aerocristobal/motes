@@ -467,6 +467,18 @@ func mergeConfigFile(cfg *Config, path string) error {
 		}
 		return err
 	}
+	if migrated, changed := migrateBM25Thresholds(data); changed {
+		// Applied in memory even if the write fails, so a read-only config
+		// never blocks loading.
+		data = migrated
+		perm := os.FileMode(0644)
+		if st, err := os.Stat(path); err == nil {
+			perm = st.Mode().Perm()
+		}
+		if err := AtomicWrite(path, data, perm); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: could not migrate BM25 thresholds in %s: %v\n", path, err)
+		}
+	}
 	if err := yaml.Unmarshal(data, cfg); err != nil {
 		return fmt.Errorf("bad config %s: %w", path, err)
 	}
