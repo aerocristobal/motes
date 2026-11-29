@@ -1,0 +1,26 @@
+---
+id: motes-Synth19
+type: question
+status: active
+title: Unicode café — dash
+tags:
+    - café
+    - "true"
+    - "null"
+    - ""
+weight: 0.1
+origin: ""
+created_at: 0001-01-01T00:00:00Z
+last_accessed: null
+access_count: 0
+depends_on: []
+blocks: []
+relates_to: []
+builds_on: []
+contradicts: []
+supersedes: []
+caused_by: []
+informed_by: []
+---
+
+Body ☃.

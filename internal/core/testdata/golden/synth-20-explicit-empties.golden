@@ -1,0 +1,22 @@
+---
+id: motes-Synth20
+type: explore
+status: active
+title: Explicit empties
+tags: []
+weight: 0
+origin: ""
+created_at: 0001-01-01T00:00:00Z
+last_accessed: null
+access_count: 0
+depends_on: []
+blocks: []
+relates_to: []
+builds_on: []
+contradicts: []
+supersedes: []
+caused_by: []
+informed_by: []
+---
+
+Body.

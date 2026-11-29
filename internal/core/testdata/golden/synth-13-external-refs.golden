@@ -1,0 +1,31 @@
+---
+id: motes-Synth13
+type: task
+status: in_progress
+title: External references
+tags: []
+weight: 0
+origin: ""
+created_at: 0001-01-01T00:00:00Z
+last_accessed: null
+access_count: 0
+depends_on: []
+blocks: []
+relates_to: []
+builds_on: []
+contradicts: []
+supersedes: []
+caused_by: []
+informed_by: []
+external_refs:
+    - provider: github
+      id: "123"
+      url: https://example.com/issues/123
+    - provider: jira
+      id: ENG-1
+source_issue: example/repo#7
+crystallized_at: 2025-03-01T00:00:00Z
+promoted_to: global-xyz
+---
+
+Body.

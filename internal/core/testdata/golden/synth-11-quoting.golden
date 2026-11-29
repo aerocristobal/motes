@@ -1,0 +1,31 @@
+---
+id: motes-Synth11
+type: lesson
+status: active
+title: 'Colon: inside, and #hash and ''quotes'''
+tags:
+    - '@leading-at'
+    - '*star'
+    - "yes"
+    - "123"
+    - '- dash'
+    - 'a: b'
+weight: 0.75
+origin: ""
+action: 'Run `make test`: then check [[links]] & more'
+created_at: 0001-01-01T00:00:00Z
+last_accessed: null
+access_count: 0
+depends_on: []
+blocks: []
+relates_to: []
+builds_on: []
+contradicts: []
+supersedes: []
+caused_by: []
+informed_by: []
+---
+
+# Heading
+
+Text with: colons, 'single' and "double" quotes.
