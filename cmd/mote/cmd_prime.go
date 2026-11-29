@@ -1055,24 +1055,33 @@ func runPrimeResume(root string, mm *core.MoteManager, motes []*core.Mote, args 
 	return nil
 }
 
-// readAccessBatchIDs reads the access batch file and returns unique mote IDs.
+// readAccessBatchIDs returns the unique mote IDs recorded this session. The
+// per-turn Stop hook flushes .access_batch.jsonl into the session ledger, so
+// both are read (plus a ledger snapshot a session-end run is consuming).
 func readAccessBatchIDs(root string) map[string]bool {
-	batchPath := filepath.Join(root, ".access_batch.jsonl")
-	f, err := os.Open(batchPath)
-	if err != nil {
-		return nil
-	}
-	defer f.Close()
-
-	ids := make(map[string]bool)
-	scanner := bufio.NewScanner(f)
-	for scanner.Scan() {
-		var entry struct {
-			MoteID string `json:"mote_id"`
+	var ids map[string]bool
+	for _, name := range []string{
+		".session_ledger.jsonl.consuming",
+		".session_ledger.jsonl",
+		".access_batch.jsonl",
+	} {
+		f, err := os.Open(filepath.Join(root, name))
+		if err != nil {
+			continue
 		}
-		if json.Unmarshal(scanner.Bytes(), &entry) == nil && entry.MoteID != "" {
-			ids[entry.MoteID] = true
+		if ids == nil {
+			ids = make(map[string]bool)
 		}
+		scanner := bufio.NewScanner(f)
+		for scanner.Scan() {
+			var entry struct {
+				MoteID string `json:"mote_id"`
+			}
+			if json.Unmarshal(scanner.Bytes(), &entry) == nil && entry.MoteID != "" {
+				ids[entry.MoteID] = true
+			}
+		}
+		_ = f.Close()
 	}
 	return ids
 }
