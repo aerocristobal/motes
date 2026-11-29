@@ -95,10 +95,13 @@ func (im *IndexManager) Load() (*EdgeIndex, error) {
 		return nil, fmt.Errorf("load index: %w", err)
 	}
 
-	// Track tombstones: source|target|edge_type -> bool
+	// Replay events in file order; the last event per (source, target,
+	// edge_type) wins. Appends happen in chronological order, so file order
+	// is history. pos maps a live key to its slot in ordered; removed slots
+	// are nil-ed and skipped when emitting.
 	type edgeKey struct{ source, target, edgeType string }
-	tombstones := map[edgeKey]bool{}
-	var allEdges []Edge
+	pos := map[edgeKey]int{}
+	var ordered []*Edge
 
 	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
 		if line == "" {
@@ -120,17 +123,23 @@ func (im *IndexManager) Load() (*EdgeIndex, error) {
 		}
 		key := edgeKey{edge.Source, edge.Target, edge.EdgeType}
 		if edge.Deleted {
-			tombstones[key] = true
-		} else {
-			allEdges = append(allEdges, edge)
+			if i, ok := pos[key]; ok {
+				ordered[i] = nil
+				delete(pos, key)
+			}
+			continue
 		}
+		if _, ok := pos[key]; ok {
+			continue // duplicate add
+		}
+		e := edge
+		pos[key] = len(ordered)
+		ordered = append(ordered, &e)
 	}
 
-	// Filter out tombstoned edges
-	for _, e := range allEdges {
-		key := edgeKey{e.Source, e.Target, e.EdgeType}
-		if !tombstones[key] {
-			idx.Edges = append(idx.Edges, e)
+	for _, e := range ordered {
+		if e != nil {
+			idx.Edges = append(idx.Edges, *e)
 		}
 	}
 
