@@ -3,7 +3,9 @@ package dream
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 	"text/template"
 	"time"
@@ -13,11 +15,11 @@ import (
 
 // PromptBuilder constructs prompts for dream cycle invocations.
 type PromptBuilder struct {
-	batchTmpl    *template.Template
-	reconTmpl    *template.Template
+	batchTmpl     *template.Template
+	reconTmpl     *template.Template
 	reconLensTmpl *template.Template
-	lensTmpls    map[string]*template.Template
-	reader       func(string) (*core.Mote, error)
+	lensTmpls     map[string]*template.Template
+	reader        func(string) (*core.Mote, error)
 }
 
 // KnownLenses is the set of recognized lens identifiers.
@@ -151,14 +153,120 @@ func (pb *PromptBuilder) lensTemplate(lens string) *template.Template {
 }
 
 type reconPromptData struct {
-	LucidLog string
-	Lenses   []string
+	LucidLog   string
+	Lenses     []string
+	Drafts     string
+	DraftCount int
+	Omitted    int
 }
 
-// BuildReconciliationPrompt generates the reconciliation prompt from the lucid log.
+// reconDraftBudgetTokens caps the drafts section of the reconciliation prompt.
+const reconDraftBudgetTokens = 60000
+
+// reconDraft is the compact per-draft shape shown to the reconciler.
+type reconDraft struct {
+	Type               string   `json:"type"`
+	Action             string   `json:"action,omitempty"`
+	SourceMotes        []string `json:"source_motes"`
+	TargetMotes        []string `json:"target_motes,omitempty"`
+	LinkType           string   `json:"link_type,omitempty"`
+	Rationale          string   `json:"rationale"`
+	Severity           string   `json:"severity,omitempty"`
+	Tags               []string `json:"tags,omitempty"`
+	LensSource         string   `json:"lens_source,omitempty"`
+	CrossLensAgreement []string `json:"cross_lens_agreement,omitempty"`
+}
+
+// draftLine renders one draft as a single line of compact JSON.
+func draftLine(v Vision) string {
+	line, err := json.Marshal(reconDraft{
+		Type:               v.Type,
+		Action:             v.Action,
+		SourceMotes:        v.SourceMotes,
+		TargetMotes:        v.TargetMotes,
+		LinkType:           v.LinkType,
+		Rationale:          v.Rationale,
+		Severity:           v.Severity,
+		Tags:               v.Tags,
+		LensSource:         v.LensSource,
+		CrossLensAgreement: v.CrossLensAgreement,
+	})
+	if err != nil {
+		return ""
+	}
+	return string(line)
+}
+
+// severityRank orders severities for trimming; unknown or empty counts as medium.
+func severityRank(s string) int {
+	switch s {
+	case "high":
+		return 2
+	case "low":
+		return 0
+	default:
+		return 1
+	}
+}
+
+// selectDraftsForRecon returns the drafts that fit within budget tokens, in
+// their original order. When trimming is needed the lowest-severity drafts are
+// dropped first; ties keep the earlier draft.
+func selectDraftsForRecon(drafts []Vision, budget int) []Vision {
+	cost := make([]int, len(drafts))
+	total := 0
+	for i, v := range drafts {
+		cost[i] = EstimateTokens(draftLine(v)) + 1
+		total += cost[i]
+	}
+	if total <= budget {
+		return drafts
+	}
+
+	order := make([]int, len(drafts))
+	for i := range order {
+		order[i] = i
+	}
+	sort.SliceStable(order, func(a, b int) bool {
+		return severityRank(drafts[order[a]].Severity) > severityRank(drafts[order[b]].Severity)
+	})
+
+	keep := make([]bool, len(drafts))
+	used := 0
+	for _, i := range order {
+		if used+cost[i] > budget {
+			break
+		}
+		used += cost[i]
+		keep[i] = true
+	}
+	kept := make([]Vision, 0, len(drafts))
+	for i, v := range drafts {
+		if keep[i] {
+			kept = append(kept, v)
+		}
+	}
+	return kept
+}
+
+// BuildReconciliationPrompt generates the reconciliation prompt from the lucid log
+// and the draft visions the batches produced.
 // When lenses are provided (lens mode), includes cross-lens synthesis instructions.
-func (pb *PromptBuilder) BuildReconciliationPrompt(ll *LucidLog, lenses ...string) string {
-	data := reconPromptData{LucidLog: ll.Serialize(), Lenses: lenses}
+func (pb *PromptBuilder) BuildReconciliationPrompt(ll *LucidLog, drafts []Vision, lenses ...string) string {
+	kept := selectDraftsForRecon(drafts, reconDraftBudgetTokens)
+	lines := make([]string, 0, len(kept))
+	for _, v := range kept {
+		if line := draftLine(v); line != "" {
+			lines = append(lines, line)
+		}
+	}
+	data := reconPromptData{
+		LucidLog:   ll.Serialize(),
+		Lenses:     lenses,
+		Drafts:     strings.Join(lines, "\n"),
+		DraftCount: len(lines),
+		Omitted:    len(drafts) - len(lines),
+	}
 	tmpl := pb.reconTmpl
 	if len(lenses) > 0 {
 		tmpl = pb.reconLensTmpl
@@ -279,11 +387,15 @@ var reconPromptTmpl = `You are performing reconciliation across dream cycle batc
 ## Lucid Log (accumulated across all batches)
 {{.LucidLog}}
 
-Review the accumulated patterns, tensions, and vision summaries. Produce a final consolidated list of visions that resolves conflicts, removes duplicates, and prioritizes high-value changes.
+## Draft Visions ({{.DraftCount}} proposed by the batches, one JSON object per line)
+{{.Drafts}}
+{{if .Omitted}}[{{.Omitted}} lower-severity drafts were omitted to fit the prompt budget]
+{{end}}
+Review the draft visions above together with the lucid log patterns, tensions, and vision summaries. Produce a final consolidated list of visions that resolves conflicts, removes duplicates, and prioritizes high-value changes. Drop a draft only when it duplicates another or is not worth a reviewer's time.
 
 When multiple visions target the same motes or address the same issue:
 - MERGE them into a single vision with combined source_motes and target_motes lists
-- Synthesize rationales from all contributing visions
+- Synthesize rationales from all contributing draft visions
 - Use the highest severity among the merged visions
 - Note the number of independent batches that suggested this vision in the rationale
 
@@ -331,15 +443,20 @@ When evaluating cross-lens visions:
 - Elevate severity when 2+ lenses converge on the same target mote
 - In the rationale, note which lenses agreed and why that convergence is meaningful
 - Do not suppress single-lens findings — they may represent lens-specific insight not visible to other lenses
+- Each draft carries its lens_source and any cross_lens_agreement; use those fields to see which lenses agreed
 
 ## Lucid Log (accumulated across all batches)
 {{.LucidLog}}
 
-Review the accumulated patterns, tensions, and vision summaries. Produce a final consolidated list of visions that resolves conflicts, removes duplicates, and prioritizes high-value changes.
+## Draft Visions ({{.DraftCount}} proposed by the batches, one JSON object per line)
+{{.Drafts}}
+{{if .Omitted}}[{{.Omitted}} lower-severity drafts were omitted to fit the prompt budget]
+{{end}}
+Review the draft visions above together with the lucid log patterns, tensions, and vision summaries. Produce a final consolidated list of visions that resolves conflicts, removes duplicates, and prioritizes high-value changes. Drop a draft only when it duplicates another or is not worth a reviewer's time.
 
 When multiple visions target the same motes or address the same issue:
 - MERGE them into a single vision with combined source_motes and target_motes lists
-- Synthesize rationales from all contributing visions
+- Synthesize rationales from all contributing draft visions
 - Use the highest severity among the merged visions
 - Note the number of independent lenses/batches that suggested this vision in the rationale
 

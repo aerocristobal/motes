@@ -364,6 +364,7 @@ func (do *DreamOrchestrator) Run(dryRun bool) (*DreamResult, error) {
 	// Stage 3: Reconciliation
 	// Skip for very small batch counts; use Sonnet instead of Opus for moderate counts.
 	var finalVisions []Vision
+	var reconFailed bool
 	batchCount := len(batches)
 	skipThreshold := do.config.Reconciliation.SkipThreshold
 	sonnetThreshold := do.config.Reconciliation.SonnetThreshold
@@ -377,22 +378,28 @@ func (do *DreamOrchestrator) Run(dryRun bool) (*DreamResult, error) {
 		fmt.Printf("  Reconciliation (%s, %d batches)...\n", reconModel, batchCount)
 		do.logger.Log(LogEntry{Level: "info", Phase: "reconcile", Message: fmt.Sprintf("reconciliation start (model=%s)", reconModel)})
 		reconStart := time.Now()
+		drafts := do.visions.ReadDrafts()
 		var reconPrompt string
 		if do.config.Batching.LensMode.Enabled {
-			reconPrompt = do.prompts.BuildReconciliationPrompt(do.lucidLog, do.config.Batching.LensMode.Lenses...)
+			reconPrompt = do.prompts.BuildReconciliationPrompt(do.lucidLog, drafts, do.config.Batching.LensMode.Lenses...)
 		} else {
-			reconPrompt = do.prompts.BuildReconciliationPrompt(do.lucidLog)
+			reconPrompt = do.prompts.BuildReconciliationPrompt(do.lucidLog, drafts)
 		}
-		reconResult, err := do.reconInvoker.Invoke(reconPrompt, reconModel)
-		if err == nil {
-			finalVisions, _ = do.parser.ParseReconciliationResponse(reconResult.Response)
-			totalInput += reconResult.InputTokens
+		reconResult, invokeErr := do.reconInvoker.Invoke(reconPrompt, reconModel)
+		if invokeErr == nil {
+			reconInput := reconResult.InputTokens
+			if reconInput == 0 {
+				reconInput = EstimateTokens(reconPrompt)
+			}
+			totalInput += reconInput
 			totalOutput += reconResult.OutputTokens
-		} else {
-			do.logger.Log(LogEntry{Level: "error", Phase: "reconcile", Message: "reconciliation failed", Error: err.Error()})
 		}
-		if finalVisions == nil {
-			finalVisions = do.visions.ReadDrafts()
+		var reconErr error
+		finalVisions, reconErr = resolveFinalVisions(drafts, reconAttempt{ran: true, response: reconResult.Response, err: invokeErr}, do.parser)
+		if reconErr != nil {
+			reconFailed = true
+			do.logger.Log(LogEntry{Level: "error", Phase: "reconcile", Message: "reconciliation failed; using draft visions", Error: reconErr.Error()})
+			fmt.Fprintf(os.Stderr, "  warning: reconciliation failed, using %d draft visions: %v\n", len(finalVisions), reconErr)
 		}
 		do.logger.Log(LogEntry{
 			Level:       "info",
@@ -405,7 +412,7 @@ func (do *DreamOrchestrator) Run(dryRun bool) (*DreamResult, error) {
 		if do.config.Reconciliation.Enabled && batchCount <= skipThreshold {
 			fmt.Printf("  Reconciliation skipped (%d batches <= skip threshold %d)\n", batchCount, skipThreshold)
 		}
-		finalVisions = do.visions.ReadDrafts()
+		finalVisions, _ = resolveFinalVisions(do.visions.ReadDrafts(), reconAttempt{}, do.parser)
 	}
 
 	// Stage 4: Write final + log
@@ -445,12 +452,39 @@ func (do *DreamOrchestrator) Run(dryRun bool) (*DreamResult, error) {
 		OutputTokens:  totalOutput,
 		EstimatedCost: estimatedCost,
 		BatchVisions:  batchVisionCount,
+		ReconFailed:   reconFailed,
 	}
 	if len(lensBreakdown) > 0 {
 		result.LensBreakdown = lensBreakdown
 	}
 	do.writeRunLog(result, time.Since(start))
 	return result, nil
+}
+
+// reconAttempt describes what the reconciliation stage produced. A zero value
+// means reconciliation did not run.
+type reconAttempt struct {
+	ran      bool
+	response string
+	err      error
+}
+
+// resolveFinalVisions decides which visions go to review. A reconciler verdict
+// is authoritative, including an empty one. When reconciliation was skipped the
+// drafts are kept; when it failed (invoke error or unreadable output) the drafts
+// are kept and the failure is returned so the caller can record it.
+func resolveFinalVisions(drafts []Vision, attempt reconAttempt, parser *ResponseParser) ([]Vision, error) {
+	if !attempt.ran {
+		return drafts, nil
+	}
+	if attempt.err != nil {
+		return drafts, fmt.Errorf("invoke reconciler: %w", attempt.err)
+	}
+	final, err := parser.ParseReconciliationResponse(attempt.response)
+	if err != nil {
+		return drafts, fmt.Errorf("parse reconciliation: %w", err)
+	}
+	return final, nil
 }
 
 // AutoApply applies pending visions above the confidence threshold, deferring the rest.
@@ -681,6 +715,7 @@ func (do *DreamOrchestrator) writeRunLog(result *DreamResult, elapsed time.Durat
 		ReconVisions:    result.Visions,
 		ReconFilterRate: reconFilterRate,
 		AvgAgreement:    avgAgreement,
+		ReconFailed:     result.ReconFailed,
 	}
 	line, err := json.Marshal(entry)
 	if err != nil {

@@ -34,18 +34,31 @@ func (rp *ResponseParser) ParseBatchResponse(raw string) ([]Vision, LucidLogUpda
 }
 
 // ParseReconciliationResponse extracts the final vision list from reconciliation.
+// An explicit empty list is a valid verdict and returns a non-nil empty slice.
+// A response with no visions list, or a non-empty list with no usable entries,
+// is an error so the caller can fall back to the drafts.
 func (rp *ResponseParser) ParseReconciliationResponse(raw string) ([]Vision, error) {
 	jsonStr := extractJSON(raw)
 	if jsonStr == "" {
 		return nil, fmt.Errorf("no JSON found in response")
 	}
 	var resp struct {
-		Visions []Vision `json:"visions"`
+		Visions *[]Vision `json:"visions"`
 	}
 	if err := json.Unmarshal([]byte(jsonStr), &resp); err != nil {
 		return nil, fmt.Errorf("invalid JSON: %w", err)
 	}
-	return filterValidVisions(resp.Visions), nil
+	if resp.Visions == nil {
+		return nil, fmt.Errorf("no visions list in response")
+	}
+	valid := filterValidVisions(*resp.Visions)
+	if len(valid) == 0 {
+		if len(*resp.Visions) > 0 {
+			return nil, fmt.Errorf("no valid visions in response")
+		}
+		return []Vision{}, nil
+	}
+	return valid, nil
 }
 
 var fenceRe = regexp.MustCompile("(?s)```(?:json[c]?|JSON)?\\s*\\n?(.*?)```")
