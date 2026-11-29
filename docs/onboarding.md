@@ -84,12 +84,12 @@ If you don't (yet) use Claude Code's marketplace, the dotfile install path below
 
 `mote init` and `mote onboard` automatically:
 
-- **Install Claude Code hooks** — `SessionStart`, `PreCompact`, `UserPromptSubmit`, and `Stop` hooks in `~/.claude/settings.json` (`Stop` runs `mote session-end --hook`, which only flushes pending access reads after each turn; run `mote session-end` yourself for the full routine)
+- **Install Claude Code hooks** — `SessionStart`, `PreCompact`, `UserPromptSubmit`, `Stop`, and `SessionEnd` hooks in `~/.claude/settings.json` (`Stop` runs `mote session-end --hook`, which only flushes pending access reads after each turn and records them in `.memory/.session_ledger.jsonl`; `SessionEnd` runs `mote session-end --detach`, which starts the full routine in a background process, so it sees the whole session)
 - **Install PreToolUse safety hooks** — `block-interactive-cmds.sh` (denies bare `rm`/`cp`/`mv` that may hang on macOS `-i` aliases; bypass with `-f`, `/bin/rm`, or `command rm`), `block-gh-watch.sh` (denies `gh run watch`, which burns the GitHub API quota; use `gh run view --log` or `gh run list` instead), and `block-mote-rm.sh` (denies raw deletes of `.memory/nodes/**` — use `mote delete` — and direct writes to `.memory/index.jsonl` / `.memory/mote_bm25.json` — use `mote index rebuild`). Scripts land in `~/.claude/hooks/` and are wired under `hooks.PreToolUse[].matcher: "Bash"`.
 - **Install mote skills** — `mote-capture`, `mote-retrieve`, `mote-plan`, `mote-subagent` to `~/.claude/skills/`
 - **Migrate bd hooks** — Replaces `bd prime` → `mote prime` and `bd sync` → `mote session-end` in existing hooks
-- **Install Codex hooks** (when `~/.codex/` is detected, or `--codex` is passed) — `SessionStart`, `UserPromptSubmit`, `Stop` in `~/.codex/hooks.json`; sets the `codex_hooks = true` feature flag in `~/.codex/config.toml`; mote skills also written to `~/.agents/skills/`. See [CODEX.md](../CODEX.md).
-- **Install Gemini CLI settings** (when `~/.gemini/` is detected, or `--gemini` is passed) — `SessionStart`, `BeforeAgent`, `SessionEnd` in `~/.gemini/settings.json` (with a `300000ms` timeout on `SessionEnd` as headroom; the hook only flushes access reads); `context.fileName` configured to load both `GEMINI.md` and `AGENTS.md`; mote skills also written to `~/.agents/skills/`. See [GEMINI.md](../GEMINI.md).
+- **Install Codex hooks** (when `~/.codex/` is detected, or `--codex` is passed) — `SessionStart`, `UserPromptSubmit`, `Stop` in `~/.codex/hooks.json` (Codex has no session-end event, so only the per-turn flush runs; run `mote session-end` yourself for the full routine); sets the `codex_hooks = true` feature flag in `~/.codex/config.toml`; mote skills also written to `~/.agents/skills/`. See [CODEX.md](../CODEX.md).
+- **Install Gemini CLI settings** (when `~/.gemini/` is detected, or `--gemini` is passed) — `SessionStart`, `BeforeAgent`, `SessionEnd` in `~/.gemini/settings.json` (`SessionEnd` runs `mote session-end --detach`, which starts the full routine in a background process and returns at once; the `300000ms` timeout is only headroom); `context.fileName` configured to load both `GEMINI.md` and `AGENTS.md`; mote skills also written to `~/.agents/skills/`. See [GEMINI.md](../GEMINI.md).
 - **Install per-project git hooks** (when the project is a git working tree) — `post-checkout` runs `mote prime --hook --mode=resume` so agent context refreshes after a branch switch, and `pre-commit` refuses commits that stage edits to derived files (`.memory/index.jsonl`, `.memory/mote_bm25.json`). Templates are embedded in the `mote` binary and update with it — re-running `mote onboard` (or `mote githooks install`) after upgrading repairs drift; `mote doctor --fix` does the same. Each hook carries a `# managed-by: mote githooks install` sentinel so re-runs never clobber user-authored scripts (use `mote githooks install --force` to override an intentional conflict).
 
 The `~/.agents/skills/` install is shared between Codex and Gemini CLI — both honor that path at higher precedence than their tool-specific defaults, so one install reaches both.
@@ -161,7 +161,7 @@ mote context authentication
 mote session-end
 ```
 
-Flushes batched access counts, suggests crystallization candidates, and provides maintenance hints.
+Flushes batched access counts, suggests crystallization candidates, and provides maintenance hints. It works from everything read this session (the per-turn hook flushes are recorded in `.memory/.session_ledger.jsonl`), then clears that ledger. Agents run it for you at session end with `mote session-end --detach`, which runs the routine in a background process and logs to `.memory/.session_end.log`.
 
 Every few sessions, run the dream cycle for deeper automated maintenance:
 

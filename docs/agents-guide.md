@@ -51,7 +51,7 @@ Don't. The project's distribution model is "single static binary, zero config." 
 
 ### "The stop hook seems slow / hung"
 
-`mote session-end --hook` only flushes pending access reads (`.access_batch.jsonl`) and prints `{}`; it should finish in well under 50 ms. If it hangs, look for a stuck process holding `.memory/.batch.lock`. The heavy routine (session summary mote, co-access linking, concept enrichment, strata re-ingest, edge-index rebuild) runs only when you invoke `mote session-end` explicitly, and on a project with thousands of motes it can take minutes.
+`mote session-end --hook` only flushes pending access reads (`.access_batch.jsonl`) and prints `{}`; it should finish in well under 50 ms. If it hangs, look for a stuck process holding `.memory/.batch.lock`. The heavy routine (session summary mote, co-access linking, concept enrichment, strata re-ingest, edge-index rebuild) runs when you invoke `mote session-end` explicitly or when the `SessionEnd` hook starts it in the background with `mote session-end --detach` (output in `.memory/.session_end.log`), and on a project with thousands of motes it can take minutes. It works from `.memory/.session_ledger.jsonl`, which each per-turn flush appends to.
 
 ### "I just made a multi-file edit and one file's tabs are gone"
 
@@ -75,7 +75,7 @@ Each agent installation has its own memory index:
 - Every command supports `--json` for machine-readable output (where output structure matters)
 - All state lives in plain text under `.memory/` so agents can `cat`/`grep` directly when needed
 - No interactive-only operations — every flow has a non-interactive path (`--from=fresh`, `--dry-run`, `--quiet`, etc.)
-- Hooks (`mote prime --hook`, `mote prompt-context`, `mote session-end --hook`) emit JSON on stdout (`session-end --hook` always emits `{}`)
+- Hooks (`mote prime --hook`, `mote prompt-context`, `mote session-end --hook`) emit JSON on stdout (`session-end --hook` and `session-end --detach` always emit `{}`)
 
 If you find yourself unable to do something programmatically that's possible interactively, **that's a bug**. File a task mote.
 

@@ -3,6 +3,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -19,6 +20,7 @@ import (
 var sessionEndDryRun bool
 var sessionEndNoSummary bool
 var sessionEndHook bool
+var sessionEndDetach bool
 
 var sessionEndCmd = &cobra.Command{
 	Use:   "session-end",
@@ -31,9 +33,13 @@ func init() {
 	sessionEndCmd.Flags().BoolVar(&sessionEndDryRun, "dry-run", false, "Print link suggestions without creating them")
 	sessionEndCmd.Flags().BoolVar(&sessionEndNoSummary, "no-summary", false, "Skip auto-creating session context mote")
 	sessionEndCmd.Flags().BoolVar(&sessionEndHook, "hook", false, "Turn-end hook mode: only flush pending access reads and print {}")
+	sessionEndCmd.Flags().BoolVar(&sessionEndDetach, "detach", false, "SessionEnd hook mode: run the full routine in a detached background process and print {}")
 }
 
 func runSessionEnd(cmd *cobra.Command, args []string) error {
+	if sessionEndDetach {
+		return runSessionEndDetach(cmd.OutOrStdout())
+	}
 	if sessionEndHook {
 		return runSessionEndHook(cmd.OutOrStdout())
 	}
@@ -46,8 +52,14 @@ func runSessionEnd(cmd *cobra.Command, args []string) error {
 // succeeds silently.
 func runSessionEndHook(out io.Writer) error {
 	if root, err := findMemoryRoot(); err == nil {
+		// A retryable failure (a mote locked by another process) leaves the
+		// unapplied records in .access_batch.jsonl.processing for the next
+		// flush, so it must not fail the hook: warn and still reply {}.
 		if err := runHookFlush(root); err != nil {
-			return err
+			if !errors.Is(err, core.ErrFlushPending) {
+				return err
+			}
+			fmt.Fprintf(os.Stderr, "warning: %v\n", err)
 		}
 	}
 	_, _ = fmt.Fprintln(out, "{}")
@@ -94,35 +106,27 @@ func runSessionEndInner(out io.Writer) error {
 
 	hadOutput := false
 
-	// Read access batch BEFORE flush to capture session mote IDs and prime hit data
-	primedSet := map[string]bool{}
-	accessedSet := map[string]bool{}
-	var entries []core.AccessBatchEntry
-	batchPath := filepath.Join(root, ".access_batch.jsonl")
-	if batchData, err := os.ReadFile(batchPath); err == nil && len(batchData) > 0 {
-		for _, line := range strings.Split(strings.TrimSpace(string(batchData)), "\n") {
-			if line == "" {
-				continue
-			}
-			var entry core.AccessBatchEntry
-			if err := json.Unmarshal([]byte(line), &entry); err != nil {
-				continue
-			}
-			if entry.Primed {
-				primedSet[entry.MoteID] = true
-			} else {
-				accessedSet[entry.MoteID] = true
-			}
-			entries = append(entries, entry)
-		}
-	}
-	sessionMoteIDs := collectSessionMoteIDs(entries)
-
-	// Flush access batch
-	accessCount, moteCount, err := mm.FlushAccessBatchStats()
+	// Flush pending reads and collect everything read this session. The Stop
+	// hook flushes every turn, so the session's reads live in the session
+	// ledger (plus whatever is still un-flushed); DrainSession flushes first,
+	// then hands back both. The drained ledger is only cleared (Commit) once
+	// the whole routine below has succeeded, so a failed run loses nothing.
+	drain, accessCount, moteCount, err := mm.DrainSession(!sessionEndDryRun)
 	if err != nil {
 		return fmt.Errorf("flush access batch: %w", err)
 	}
+	primedSet := map[string]bool{}
+	accessedSet := map[string]bool{}
+	for _, entry := range drain.Entries {
+		if entry.Primed {
+			primedSet[entry.MoteID] = true
+		}
+		if entry.CountsAsAccess() {
+			accessedSet[entry.MoteID] = true
+		}
+	}
+	sessionMoteIDs := collectSessionMoteIDs(drain.Entries)
+
 	if accessCount > 0 {
 		_, _ = fmt.Fprintf(out, "Flushed %d access updates to %d motes.\n", accessCount, moteCount)
 		hadOutput = true
@@ -203,7 +207,7 @@ func runSessionEndInner(out io.Writer) error {
 			simm := core.NewIndexManager(root)
 			if _, loadErr := simm.Load(); loadErr == nil {
 				for _, id := range sessionMoteIDs {
-					_ = mm.Link(m.ID, "informed_by", id, simm)
+					_ = mm.LinkWithMoteLocks(m.ID, "informed_by", id, simm)
 				}
 			}
 			_, _ = fmt.Fprintf(out, "Created session summary: %s\n", m.ID)
@@ -309,7 +313,7 @@ func runSessionEndInner(out io.Writer) error {
 				} else {
 					_, _ = fmt.Fprintln(out, "\nAuto-linked co-accessed motes:")
 					for _, s := range suggestions[:limit] {
-						if err := mm.Link(s.a, "relates_to", s.b, im); err != nil {
+						if err := mm.LinkWithMoteLocks(s.a, "relates_to", s.b, im); err != nil {
 							fmt.Fprintf(os.Stderr, "  warning: failed to link %s <-> %s: %v\n", s.a, s.b, err)
 							continue
 						}
@@ -381,10 +385,11 @@ func runSessionEndInner(out io.Writer) error {
 						}
 						wikiLinks += "[[" + t + "]]"
 					}
-					m.Body += wikiLinks
-					data, err := core.SerializeMote(m)
-					if err == nil {
-						_ = os.WriteFile(m.FilePath, data, 0644)
+					// Read-modify-write under the mote lock so a concurrent
+					// Update is not overwritten.
+					if err := mm.AppendBody(id, wikiLinks); err != nil {
+						fmt.Fprintf(os.Stderr, "warning: enrich %s: %v\n", id, err)
+						continue
 					}
 				}
 				enriched++
@@ -478,6 +483,9 @@ func runSessionEndInner(out io.Writer) error {
 
 	core.ClearSessionState(root)
 
+	if err := drain.Commit(); err != nil {
+		return fmt.Errorf("clear session ledger: %w", err)
+	}
 	return nil
 }
 

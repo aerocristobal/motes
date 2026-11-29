@@ -201,13 +201,24 @@ func TestScenario_TurnEndHookLeavesTheKnowledgeGraphUnchanged(t *testing.T) {
 		t.Fatal("precondition: expected an uncommitted code change")
 	}
 
-	nodesBefore := len(dirSnapshot(t, filepath.Join(root, "nodes")))
+	// Count mote files only: the flush now takes per-mote locks, which leave
+	// empty <id>.md.lock files beside the motes (not graph content).
+	nodeCount := func() int {
+		n := 0
+		for name := range dirSnapshot(t, filepath.Join(root, "nodes")) {
+			if strings.HasSuffix(name, ".md") {
+				n++
+			}
+		}
+		return n
+	}
+	nodesBefore := nodeCount()
 	indexBefore := dirSnapshot(t, root)["index.jsonl"]
 
 	runTurnEndHook(t)
 
 	snap := dirSnapshot(t, root)
-	if got := len(dirSnapshot(t, filepath.Join(root, "nodes"))); got != nodesBefore {
+	if got := nodeCount(); got != nodesBefore {
 		t.Errorf("node file count %d -> %d, want unchanged", nodesBefore, got)
 	}
 	if snap["index.jsonl"] != indexBefore {

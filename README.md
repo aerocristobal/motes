@@ -335,7 +335,8 @@ mote doctor --fix                   # Repair drifted mote-managed git hooks in p
 ├── index.jsonl             # Edge index (rebuilt from motes, self-healing)
 ├── config.yaml             # All scoring, priming, dream, strata config
 ├── constellations.jsonl    # Constellation cluster records
-├── .access_batch.jsonl     # Batched access updates (flushed at session-end)
+├── .access_batch.jsonl     # Batched access updates (flushed every turn by the Stop hook)
+├── .session_ledger.jsonl   # Reads applied this session (consumed by `mote session-end`)
 ├── trash/                 # Soft-deleted motes (restorable)
 ├── dream/
 │   ├── log.jsonl               # Dream run history

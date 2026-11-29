@@ -21,7 +21,7 @@ Developer reference for architecture, storage, and design decisions. For usage i
 
 - **All file writes use write-to-temp-then-rename** for POSIX atomicity
 - **Access count updates are batched** in `.access_batch.jsonl`, flushed at session end — never rewrite mote files on read
-- **Only genuine reads count as accesses.** Each batch entry is classified by `AccessBatchEntry.CountsAsAccess()`: entries with `Primed: true` (written by `mote prime`) and `Action: "read_execution"` (written by `mote show --execution-only`) are recorded but ignored on flush, so priming never reinforces itself. Legacy entries (no `Action`) count as full reads. A mote with only non-counting entries is left untouched (no `AccessCount`/`LastAccessed` change, no snapshot, no file write). `mote session-end` likewise excludes them when collecting session motes, while prime hit-rate stats still read the primed entries. Existing `AccessCount` values are not migrated.
+- **Only genuine reads count as accesses.** Each batch entry is classified by `AccessBatchEntry.CountsAsAccess()`: entries with `Primed: true` (written by `mote prime`) and `Action: "read_execution"` (written by `mote show --execution-only`) are recorded but ignored on flush, so priming never reinforces itself. Legacy entries (no `Action`) count as full reads. A mote with only non-counting entries is left untouched (no `AccessCount`/`LastAccessed` change, no snapshot, no file write). `mote session-end` likewise excludes them when collecting session motes and prime hits, while prime hit-rate stats still read the primed entries. `mote prompt-context` records the motes it injects as primed, so injected context never counts as a read. Existing `AccessCount` values are not migrated.
 - **Edge index is a cache, not source of truth** — derived from mote frontmatter, self-healing via `mote index rebuild`
 - **ID format:** `<scope>-<typechar><base36-timestamp><random-suffix>` (collision-resistant)
 - **Mote types:** task, decision, lesson, context, question, constellation, anchor, explore
@@ -42,6 +42,8 @@ Developer reference for architecture, storage, and design decisions. For usage i
 ├── config.yaml             # Scoring, priming, dream, strata config
 ├── constellations.jsonl    # Constellation cluster records
 ├── .access_batch.jsonl     # Batched access updates
+├── .session_ledger.jsonl   # Entries the per-turn flush applied this session (+ .consuming while session-end runs)
+├── .session_end.log        # Output of the detached `mote session-end --detach` run
 ├── last_prime.txt          # Full body of the most recent `mote prime` (atomic write)
 ├── dream/
 │   ├── log.jsonl               # Dream run history
@@ -83,20 +85,33 @@ Separately, `core.LoadConfig` migrates old-scale BM25 thresholds on load (`inter
 
 ## Lock hierarchy
 
-All locks are `flock(2)` advisory locks on `.lock` files (`internal/core/filelock.go`). `flock` is per open file description, so a process that locks the same file twice through two opens deadlocks against itself: never nest a lock on the same file. Acquire in this order and never go backwards:
+All locks are `flock(2)` advisory locks on `.lock` files (`internal/core/filelock.go`). `flock` is per open file description, so a process that locks the same file twice through two opens deadlocks against itself: never nest a lock on the same file (for example, a holder of the ops lock must not call `LinkLocked`, which takes ops again). Acquire in this order and never go backwards:
 
 | Order | Lock | File | Taken by |
 |-------|------|------|----------|
-| 1 | Mote lock (one per mote) | `nodes/<id>.md.lock` | `Update`, `Claim`, `LinkLocked`, `UnlinkLocked` |
-| 2 | Ops lock | `.ops.lock` | `LinkLocked`, `UnlinkLocked`, `mote session-end`, `mote constellation synthesize` |
-| 3 | Batch lock | `.batch.lock` | access-batch append and flush |
-| 4 | Audit lock (leaf) | `.audit.lock` | audit log appends (inside `Update`, `Claim`, `Link`) |
+| 1 | Ops lock | `.ops.lock` | `LinkLocked`, `UnlinkLocked` (they take it first); held for the whole run by `mote session-end` and `mote constellation synthesize` |
+| 2 | Batch lock | `.batch.lock` | access-batch append (`AppendAccessBatch*`), flush (`FlushAccessBatch*`, `DrainSession`, which also appends to the session ledger) |
+| 3 | Mote lock (one per mote) | `nodes/<id>.md.lock` | `Update`, `Claim`, `AppendBody`, the per-mote apply step of an access-batch flush, and `LinkWithMoteLocks`/`UnlinkWithMoteLocks` (called by `LinkLocked`/`UnlinkLocked`, and directly by ops holders) |
+| 4 | Audit lock (leaf) | `.audit.lock` | audit log appends (inside `Update`, `Claim`, `Link`, `Unlink`) |
 
+Audit of the paths (STORY-LOCK-001 follow-up): no code takes a mote lock and then ops or batch. `Update`/`Claim`/`AppendBody` hold only a mote lock (then audit). A flush holds batch, then takes one mote lock at a time (released before the next). A link holds ops, then both mote locks, then audit. Session-end holds ops for its whole run and, inside it, takes batch (flush) and mote locks (links, body appends) in that order. So the lock graph is acyclic: ops -> batch -> mote -> audit.
+
+- **Why ops first.** The previous order (mote locks, then ops) made `mote link A B` take the A/B mote locks and then block on ops, which `session-end` and `constellation synthesize` hold for minutes, so any `Update`/`Claim` on A or B failed after the 10s mote-lock timeout. A link now waits on ops while holding nothing.
 - **Several mote locks** (link/unlink) are taken in ascending ID order, deduplicated: linking a mote to itself takes one lock. Because `Update` and `Claim` take the same per-mote lock, a concurrent link and update of one mote cannot lose each other's write. The index has no lock of its own; index writes happen under the ops lock.
-- **Never take a mote lock while holding ops or batch.** `Link`/`Unlink` (unlocked variants) and `updateUnlocked` assume the caller already holds the right locks and must not call `LockMote`. Holders of the ops lock that call `Link` directly (`session-end`, `constellation synthesize`) bypass the mote locks; they do not call `Update`/`Claim`.
+- **Ops holders that link** (`session-end`, `constellation synthesize`) call `LinkWithMoteLocks` ("caller must hold ops"), never `LinkLocked`. Writing a mote body from an ops holder goes through `AppendBody` (read-modify-write under the mote lock), not a raw file write. Plain `Link`/`Unlink` and `updateUnlocked` assume the caller already holds the right mote locks and must not call `LockMote`. Other direct `Link` callers outside this contract (dream vision application, `mote plan`, `mote github import`, `appendAutoLinks`) are not covered by the mote locks.
 - **Mote lock timeout.** `LockMote` polls `TryLock` and fails after `moteLockTimeout` (10s) with `lock mote <id>: timed out after 10s`; a `TryLock` error (the Windows stub) is returned immediately. Ops, batch and audit locks block without a timeout. Keep mote-lock critical sections short: no LLM, network or full-store work (a waiter gives up after 10s).
-- **Access-batch flush** applies a leftover `.access_batch.jsonl.processing` file (from an interrupted flush) and the fresh batch entirely under the batch lock, so each record is applied exactly once.
+- **Access-batch flush** applies a leftover `.access_batch.jsonl.processing` file (from an interrupted or partly failed flush) and the fresh batch entirely under the batch lock, so each record is applied exactly once. Each mote is a read-modify-write under that mote's lock (so a flush never overwrites a concurrent `Update`/`Link`). If a mote's lock or write fails, `.processing` is kept, rewritten to contain only the unapplied motes' entries, the flush returns an error, and the next flush retries; the fresh batch is left untouched until the leftover applies.
+- **Session ledger.** Because the `Stop` hook flushes and deletes the batch every turn, every flush also appends the raw entries it applies (primed and inspect-only included) to `.session_ledger.jsonl`, under the batch lock and before the batch is renamed to `.processing` (a crash can duplicate an entry in the ledger, never lose one; it is only read as a set). `mote session-end` calls `DrainSession`, which flushes and then renames the ledger to `.session_ledger.jsonl.consuming` under the batch lock (merging a leftover `.consuming` from a failed earlier run); hook flushes during the run write a fresh ledger. The snapshot is deleted (`Commit`) only after the routine succeeds. The ledger is capped at 4 MiB (oldest half dropped) for agents with no session-end event. `mote session-end --dry-run` peeks without consuming.
 - `.dream.lock` (`TryLockDream`) is a separate non-blocking, process-level guard for dream cycles and is not part of this hierarchy.
+
+### Hook lifecycle
+
+| Event | Command | Effect |
+|-------|---------|--------|
+| Per turn (`Stop`) | `mote session-end --hook` | Flush pending reads (and record them in the ledger); print `{}`; exit 0, silent outside a motes project |
+| Session end (`SessionEnd`) | `mote session-end --detach` | Spawn `mote session-end` in a detached background process (new session via `Setsid` on unix; `DETACHED_PROCESS` on Windows), output appended to `.memory/.session_end.log`; print `{}` and return at once. Outside a motes project nothing is spawned |
+
+Claude Code wires both. Gemini CLI has no per-turn flush hook, so its `SessionEnd` runs `--detach` alone and the full routine drains the whole session's batch. Codex has no session-end event, so it stays flush-only; run `mote session-end` explicitly to process its ledger. Two detached runs cannot double-process: the full routine holds the ops lock for its whole run and the ledger snapshot is claimed atomically.
 
 ## Project Conventions
 

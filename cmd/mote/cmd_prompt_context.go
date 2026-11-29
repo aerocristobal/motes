@@ -115,9 +115,10 @@ func runPromptContext(cmd *cobra.Command, args []string) error {
 	outData, _ := json.Marshal(out)
 	fmt.Println(string(outData))
 
-	// Batch access records
+	// Injected context is not a read: record it as primed (STORY-ACCS-001) so
+	// it never inflates AccessCount/LastAccessed or the session's read set.
 	for _, s := range surfaced {
-		_ = mm.AppendAccessBatch(s.mote.ID)
+		_ = mm.AppendAccessBatchPrimed(s.mote.ID)
 	}
 
 	return nil
