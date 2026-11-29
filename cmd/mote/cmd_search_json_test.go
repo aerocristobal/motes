@@ -136,3 +136,25 @@ func runSearchJSON(t *testing.T, q string) string {
 	})
 	return stdout
 }
+
+// STORY-HARD-002: filters that exclude every mote must still emit valid JSON
+// (previously printed "No motes match the given filters." in --json mode).
+func TestRunSearch_FilteredToNothingJSONValid(t *testing.T) {
+	root, cleanup := setupIntegrationTest(t)
+	defer cleanup()
+	mm := core.NewMoteManager(root)
+	if _, err := mm.Create("decision", "bm25 ranking notes", core.CreateOpts{}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	q := `say "hello"`
+	searchTag = "zzz-no-such-tag"
+	defer func() { searchTag = "" }()
+	stdout := runSearchJSON(t, q)
+	var out SearchOutput
+	if err := json.Unmarshal([]byte(stdout), &out); err != nil {
+		t.Fatalf("invalid JSON %q: %v", stdout, err)
+	}
+	if out.Query != q || len(out.Results) != 0 {
+		t.Errorf("got %+v, want query %q with no results", out, q)
+	}
+}

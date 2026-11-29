@@ -123,8 +123,15 @@ func runSearch(cmd *cobra.Command, args []string) error {
 		}
 		motes = filtered
 		if len(motes) == 0 {
-			fmt.Println("No motes match the given filters.")
-			return nil
+			switch mode {
+			case ModeJSON:
+				return writeSearchJSON(cmd.OutOrStdout(), query, nil)
+			case ModePlain:
+				return nil
+			default:
+				fmt.Println("No motes match the given filters.")
+				return nil
+			}
 		}
 	}
 
