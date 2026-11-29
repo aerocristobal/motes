@@ -227,11 +227,14 @@ func TestAdaptiveThresholds_SmallCorpus(t *testing.T) {
 	if idx.Thresholds == nil {
 		t.Fatal("expected Thresholds to be set")
 	}
-	if idx.Thresholds.PromptContext >= 1.0 {
-		t.Errorf("small corpus prompt_context should be < 1.0, got %.3f", idx.Thresholds.PromptContext)
+	// STORY-BM25-001: bases moved from 2.0/1.0 to 3.0/3.0 (standard BM25 scale).
+	// At N=5, maxIDF(5)/maxIDF(50) = 0.40, so the thresholds are 1.19 and 1.19:
+	// bounds raised from 1.0/0.5 to 1.5/1.5, still well under the base values.
+	if idx.Thresholds.PromptContext >= 1.5 {
+		t.Errorf("small corpus prompt_context should be < 1.5, got %.3f", idx.Thresholds.PromptContext)
 	}
-	if idx.Thresholds.ContentSimilarity >= 0.5 {
-		t.Errorf("small corpus content_similarity should be < 0.5, got %.3f", idx.Thresholds.ContentSimilarity)
+	if idx.Thresholds.ContentSimilarity >= 1.5 {
+		t.Errorf("small corpus content_similarity should be < 1.5, got %.3f", idx.Thresholds.ContentSimilarity)
 	}
 }
 
@@ -245,11 +248,13 @@ func TestAdaptiveThresholds_ReferenceCorpus(t *testing.T) {
 		t.Fatal("expected Thresholds to be set")
 	}
 	const epsilon = 0.01
-	if math.Abs(idx.Thresholds.PromptContext-2.0) > epsilon {
-		t.Errorf("reference corpus prompt_context should be ~2.0, got %.3f", idx.Thresholds.PromptContext)
+	// STORY-BM25-001: at the reference corpus size the threshold equals the base,
+	// which is now 3.0 / 3.0 (was 2.0 / 1.0 on the old crushed-score scale).
+	if math.Abs(idx.Thresholds.PromptContext-3.0) > epsilon {
+		t.Errorf("reference corpus prompt_context should be ~3.0, got %.3f", idx.Thresholds.PromptContext)
 	}
-	if math.Abs(idx.Thresholds.ContentSimilarity-1.0) > epsilon {
-		t.Errorf("reference corpus content_similarity should be ~1.0, got %.3f", idx.Thresholds.ContentSimilarity)
+	if math.Abs(idx.Thresholds.ContentSimilarity-3.0) > epsilon {
+		t.Errorf("reference corpus content_similarity should be ~3.0, got %.3f", idx.Thresholds.ContentSimilarity)
 	}
 }
 
@@ -262,22 +267,24 @@ func TestAdaptiveThresholds_LargeCorpus(t *testing.T) {
 	if idx.Thresholds == nil {
 		t.Fatal("expected Thresholds to be set")
 	}
-	if idx.Thresholds.PromptContext <= 2.0 {
-		t.Errorf("large corpus prompt_context should be > 2.0, got %.3f", idx.Thresholds.PromptContext)
+	// STORY-BM25-001: "above the reference value" now means above the new bases 3.0 / 3.0.
+	if idx.Thresholds.PromptContext <= 3.0 {
+		t.Errorf("large corpus prompt_context should be > 3.0, got %.3f", idx.Thresholds.PromptContext)
 	}
-	if idx.Thresholds.ContentSimilarity <= 1.0 {
-		t.Errorf("large corpus content_similarity should be > 1.0, got %.3f", idx.Thresholds.ContentSimilarity)
+	if idx.Thresholds.ContentSimilarity <= 3.0 {
+		t.Errorf("large corpus content_similarity should be > 3.0, got %.3f", idx.Thresholds.ContentSimilarity)
 	}
 }
 
 func TestAdaptiveThresholds_Clamp(t *testing.T) {
 	// Very small corpus — should hit floor
 	idx := BuildBM25Index([]Chunk{{ID: "c1", Text: "hello"}})
-	if idx.Thresholds.PromptContext < 0.3 {
-		t.Errorf("floor violation: prompt_context %.3f < 0.3", idx.Thresholds.PromptContext)
+	// STORY-BM25-001: floors scaled with the bases (15% of base): 0.45 / 0.45 (were 0.3 / 0.15).
+	if idx.Thresholds.PromptContext < 0.45 {
+		t.Errorf("floor violation: prompt_context %.3f < 0.45", idx.Thresholds.PromptContext)
 	}
-	if idx.Thresholds.ContentSimilarity < 0.15 {
-		t.Errorf("floor violation: content_similarity %.3f < 0.15", idx.Thresholds.ContentSimilarity)
+	if idx.Thresholds.ContentSimilarity < 0.45 {
+		t.Errorf("floor violation: content_similarity %.3f < 0.45", idx.Thresholds.ContentSimilarity)
 	}
 
 	// Very large corpus — should hit ceiling (3× base)
@@ -286,22 +293,24 @@ func TestAdaptiveThresholds_Clamp(t *testing.T) {
 		chunks[i] = Chunk{ID: fmt.Sprintf("c%d", i), Text: "x"}
 	}
 	idx2 := BuildBM25Index(chunks)
-	if idx2.Thresholds.PromptContext > 6.0 {
-		t.Errorf("ceiling violation: prompt_context %.3f > 6.0", idx2.Thresholds.PromptContext)
+	// Ceiling is 3x base: 9.0 / 9.0 (were 6.0 / 3.0).
+	if idx2.Thresholds.PromptContext > 9.0 {
+		t.Errorf("ceiling violation: prompt_context %.3f > 9.0", idx2.Thresholds.PromptContext)
 	}
-	if idx2.Thresholds.ContentSimilarity > 3.0 {
-		t.Errorf("ceiling violation: content_similarity %.3f > 3.0", idx2.Thresholds.ContentSimilarity)
+	if idx2.Thresholds.ContentSimilarity > 9.0 {
+		t.Errorf("ceiling violation: content_similarity %.3f > 9.0", idx2.Thresholds.ContentSimilarity)
 	}
 }
 
 func TestAdaptiveThresholds_NilFallback(t *testing.T) {
 	idx := &BM25Index{DocCount: 10}
 	// Thresholds is nil
-	if got := idx.ThresholdFor("prompt_context"); got != 2.0 {
-		t.Errorf("nil fallback prompt_context: got %.3f, want 2.0", got)
+	if got := idx.ThresholdFor("prompt_context"); got != 3.0 {
+		// STORY-BM25-001: fallbacks are the new bases (3.0 / 3.0), were 2.0 / 1.0.
+		t.Errorf("nil fallback prompt_context: got %.3f, want 3.0", got)
 	}
-	if got := idx.ThresholdFor("content_similarity"); got != 1.0 {
-		t.Errorf("nil fallback content_similarity: got %.3f, want 1.0", got)
+	if got := idx.ThresholdFor("content_similarity"); got != 3.0 {
+		t.Errorf("nil fallback content_similarity: got %.3f, want 3.0", got)
 	}
 	if got := idx.ThresholdFor("unknown"); got != 1.0 {
 		t.Errorf("nil fallback unknown: got %.3f, want 1.0", got)

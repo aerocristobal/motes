@@ -130,10 +130,20 @@ dream:
     tag_overload_threshold: 15
     theme_growth_threshold_pct: 30
     compression_min_words: 300
+    content_similarity:
+      enabled: true
+      top_k: 3
+      min_score: 3.0              # BM25 scale; see "BM25 score scale" below
+      max_terms: 8
+      priming_boost: 0.15
   journal:
     max_tokens: 2000
   interrupts:
     high_severity_mote_pct: 20
+
+linking:
+  max_auto_links: 5
+  min_score: 6.0                  # BM25 scale; see "BM25 score scale" below
 
 strata:
   chunking:
@@ -142,7 +152,7 @@ strata:
     overlap_tokens: 50
   retrieval:
     default_top_k: 5
-    min_relevance_score: 0.3
+    min_relevance_score: 3.0      # BM25 scale; see "BM25 score scale" below
   context_augment:
     enabled: true
     max_augment_corpora: 2
@@ -277,6 +287,16 @@ The dream cycle dispatches to one of five LLM backends, configured per stage so 
 
 **OAuth via the user's existing CLI:** the `codex-cli` and `gemini-cli` backends never read `~/.codex/auth.json` or `~/.gemini/oauth_creds.json` directly — they shell out to the binary, which owns its own OAuth state and token refresh. Trade-off: ~50–200 ms subprocess overhead per call vs the HTTP backends.
 
+### linking and content similarity
+
+BM25 score thresholds for automatic wikilinks at `mote add` and for dream content-similarity candidates. Both are on the standard BM25 scale (see [BM25 score scale](#bm25-score-scale-and-release-note)).
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `linking.max_auto_links` | int | `5` | Maximum wikilinks appended to a new mote (`0` disables auto-linking) |
+| `linking.min_score` | float | `6.0` | Minimum BM25 score of the new mote's title+body against an existing mote to auto-link it (was `0.1`) |
+| `dream.pre_scan.content_similarity.min_score` | float | `3.0` | Minimum similarity score for content-similarity link candidates (was `1.0`). The default value means "use the corpus-size-adaptive threshold" in the dream pre-scan |
+
 ### strata
 
 Controls the BM25-based reference knowledge search engine.
@@ -287,7 +307,7 @@ Controls the BM25-based reference knowledge search engine.
 | `chunking.max_chunk_tokens` | int | `512` | Target chunk size in tokens |
 | `chunking.overlap_tokens` | int | `50` | Overlap between sliding-window chunks |
 | `retrieval.default_top_k` | int | `5` | Default number of results for strata queries |
-| `retrieval.min_relevance_score` | float | `0.3` | Minimum BM25 score to include |
+| `retrieval.min_relevance_score` | float | `3.0` | Minimum BM25 score to include (standard BM25 scale; was `0.3`) |
 | `context_augment.enabled` | bool | `true` | Whether `mote context` also searches strata |
 | `context_augment.max_augment_corpora` | int | `2` | Max corpora to search during context augmentation |
 | `context_augment.chunks_per_corpus` | int | `3` | Chunks to include per corpus |
@@ -299,6 +319,26 @@ Controls the BM25-based reference knowledge search engine.
 | `crystallization.min_queries` | `5` | Minimum query count before suggesting crystallization |
 | `crystallization.min_sessions` | `3` | Minimum distinct sessions |
 | `crystallization.staleness_threshold_days` | `180` | Days before flagging unused corpora |
+
+## BM25 score scale and release note
+
+Keyword scoring now uses standard BM25 on raw term counts, with length normalisation applied exactly once. Previously the stored term frequency was already divided by document length and BM25 normalised again, so a normal-length memory scored about 100x lower than a short one (measured at N=551 with one rare term: 20 tokens 1.05, 200 tokens 0.027, 600 tokens 0.003; now 7.5, 3.6 and 1.7). Detailed memories now rank on equal terms with short ones, and golden-set search quality improved.
+
+Because scores are about 100x larger for normal-length memories, every score threshold moved:
+
+| Setting | Old default | New default |
+|---------|-------------|-------------|
+| `dream.pre_scan.content_similarity.min_score` | `1.0` | `3.0` |
+| `linking.min_score` | `0.1` | `6.0` |
+| `strata.retrieval.min_relevance_score` | `0.3` | `3.0` |
+| prompt-context threshold (adaptive, at 50 motes) | `2.0` | `3.0` |
+| content-similarity threshold (adaptive, at 50 motes) | `1.0` | `3.0` |
+
+The two adaptive thresholds still scale with corpus size.
+
+**If you set any of the three `min_score` keys explicitly** in the project or global `config.yaml`, a value from the old scale now matches almost everything. `mote doctor` prints an advisory for each explicit value below half of the new default. It never edits your config; raise the value or delete the key to inherit the default. Defaults you never wrote are not flagged.
+
+Persisted mote indexes built before this change keep the old term frequencies until they are rebuilt (`mote index rebuild`); until then scores and thresholds are mismatched. Automatic detection and rebuild is tracked in STORY-BM25-002.
 
 ## Sample Configurations
 
@@ -423,7 +463,7 @@ strata:
     max_chunk_tokens: 768
   retrieval:
     default_top_k: 8
-    min_relevance_score: 0.2
+    min_relevance_score: 2.0
 ```
 
 ### Code-Heavy Project with Strata Focus
@@ -438,7 +478,7 @@ strata:
     overlap_tokens: 0
   retrieval:
     default_top_k: 10
-    min_relevance_score: 0.25
+    min_relevance_score: 2.5
   context_augment:
     enabled: true
     max_augment_corpora: 3

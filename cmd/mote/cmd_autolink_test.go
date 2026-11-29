@@ -31,6 +31,11 @@ func TestAutoLinkOnMoteCreation(t *testing.T) {
 		}
 	}
 
+	// STORY-BM25-001: with standard BM25 scoring and linking.min_score = 6.0 a
+	// 3-mote corpus cannot score above the threshold (every term is common, so
+	// IDF is tiny). Pad the corpus with unrelated motes, as in a real project.
+	seedUnrelatedMotes(t, mm, 20)
+
 	// Read all motes for auto-linking
 	allMotes, err := mm.ReadAll()
 	if err != nil {
@@ -211,8 +216,12 @@ func TestAutoLinkDisabledWhenMaxZero(t *testing.T) {
 }
 
 func TestAutoLinkIntegrationViaCmdAdd(t *testing.T) {
-	_, cleanup := setupIntegrationTest(t)
+	root, cleanup := setupIntegrationTest(t)
 	defer cleanup()
+
+	// STORY-BM25-001: pad the corpus with unrelated motes (see
+	// TestAutoLinkOnMoteCreation); tiny corpora cannot reach linking.min_score.
+	seedUnrelatedMotes(t, core.NewMoteManager(root), 20)
 
 	// Suppress stdout
 	oldStdout := os.Stdout
@@ -257,7 +266,7 @@ func TestAutoLinkIntegrationViaCmdAdd(t *testing.T) {
 	}
 
 	// Find the last created mote and check its body
-	root, _ := findMemoryRoot()
+	root, _ = findMemoryRoot()
 	mm := core.NewMoteManager(root)
 	allMotes, _ := mm.ReadAll()
 

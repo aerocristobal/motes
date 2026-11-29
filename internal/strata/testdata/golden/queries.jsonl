@@ -1,0 +1,20 @@
+{"id": "q01", "query": "file locking for concurrent agents race conditions", "relevant": ["g001", "g002", "g004", "g005"]}
+{"id": "q02", "query": "multi-user identity namespacing shared global store", "relevant": ["g001", "g006", "g007"]}
+{"id": "q03", "query": "which agent created or modified a mote attribution", "relevant": ["g001", "g003", "g006"]}
+{"id": "q04", "query": "dream confidence scoring and majority voting consensus", "relevant": ["g009", "g010", "g011", "g013"]}
+{"id": "q05", "query": "merge redundant duplicate motes cluster similarity", "relevant": ["g012", "g014", "g019"]}
+{"id": "q06", "query": "what features could we borrow from beads", "relevant": ["g014", "g015", "g016", "g017", "g018", "g019"]}
+{"id": "q07", "query": "skip unchanged content using hash of file", "relevant": ["g015", "g018", "g043"]}
+{"id": "q08", "query": "parent child hierarchy epic story task", "relevant": ["g020", "g021", "g023", "g024", "g025"]}
+{"id": "q09", "query": "structured acceptance criteria checklist to verify done", "relevant": ["g020", "g022"]}
+{"id": "q10", "query": "dream lens prompt bias detection", "relevant": ["g026", "g027", "g028", "g029", "g030", "g031"]}
+{"id": "q11", "query": "openai gemini backend invoker provider", "relevant": ["g032", "g033", "g034", "g035", "g036"]}
+{"id": "q12", "query": "point dream at a local model server base url", "relevant": ["g034", "g036"]}
+{"id": "q13", "query": "strata corpus chunks ingest memory usage", "relevant": ["g042", "g043", "g048", "g049"]}
+{"id": "q14", "query": "BM25 keyword search without embeddings", "relevant": ["g037", "g040", "g041", "g044", "g045", "g046"]}
+{"id": "q15", "query": "automatically add wikilinks when creating a mote", "relevant": ["g044", "g045", "g046"]}
+{"id": "q16", "query": "changed files from git diff to find related code context", "relevant": ["g047", "g048", "g049"]}
+{"id": "q17", "query": "github actions workflow for ci on macos and linux", "relevant": ["g050", "g055", "g056"]}
+{"id": "q18", "query": "bump version script plugin manifest drift", "relevant": ["g056", "g057"]}
+{"id": "q19", "query": "pretooluse safety hooks blocking dangerous commands", "relevant": ["g050", "g051", "g052", "g054"]}
+{"id": "q20", "query": "nist oscal control mapping audit input validation", "relevant": ["g052", "g053"]}
