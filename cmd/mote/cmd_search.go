@@ -4,6 +4,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -54,6 +55,20 @@ func init() {
 	rootCmd.AddCommand(searchCmd)
 }
 
+// writeSearchJSON is the single encoder for `mote search --json` (STORY-HARD-002).
+// A nil results slice is emitted as [] so the payload never carries null.
+func writeSearchJSON(w io.Writer, query string, results []SearchResultEntry) error {
+	if results == nil {
+		results = []SearchResultEntry{}
+	}
+	data, err := json.MarshalIndent(SearchOutput{Query: query, Results: results}, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal json: %w", err)
+	}
+	_, err = fmt.Fprintln(w, string(data))
+	return err
+}
+
 func runSearch(cmd *cobra.Command, args []string) error {
 	mode, err := outputMode(searchJSON)
 	if err != nil {
@@ -61,6 +76,9 @@ func runSearch(cmd *cobra.Command, args []string) error {
 	}
 
 	query := strings.Join(args, " ")
+	if strings.TrimSpace(query) == "" {
+		return fmt.Errorf("search query is required")
+	}
 
 	// Parse + validate metadata flags before any store I/O (STORY-MQRY-001).
 	metaFields, hasKeys, mferr := resolveMetadataFlags(searchMetadataField, searchHasMetadataKey)
@@ -141,8 +159,7 @@ func runSearch(cmd *cobra.Command, args []string) error {
 	if len(results) == 0 {
 		switch mode {
 		case ModeJSON:
-			fmt.Println(`{"query":"` + query + `","results":[]}`)
-			return nil
+			return writeSearchJSON(cmd.OutOrStdout(), query, nil)
 		case ModePlain:
 			return nil
 		default:
@@ -165,12 +182,7 @@ func runSearch(cmd *cobra.Command, args []string) error {
 				Score: r.Score,
 			})
 		}
-		data, jerr := json.MarshalIndent(SearchOutput{Query: query, Results: entries}, "", "  ")
-		if jerr != nil {
-			return fmt.Errorf("marshal json: %w", jerr)
-		}
-		fmt.Println(string(data))
-		return nil
+		return writeSearchJSON(cmd.OutOrStdout(), query, entries)
 	}
 
 	if mode == ModePlain {
