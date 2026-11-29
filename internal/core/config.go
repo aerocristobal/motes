@@ -437,12 +437,9 @@ func SaveConfig(root string, cfg *Config) error {
 // Missing files at layers 2 or 3 are not errors. Layer 4 only fires when
 // MOTE_AGENT_KIND is set and the matching per_agent entry exists.
 func LoadConfig(root string) (*Config, error) {
-	cfg := DefaultConfig()
-
-	if globalRoot, err := GlobalRoot(); err == nil {
-		if err := mergeConfigFile(cfg, filepath.Join(globalRoot, "config.yaml")); err != nil {
-			return nil, fmt.Errorf("global config: %w", err)
-		}
+	cfg, err := loadInheritedConfig()
+	if err != nil {
+		return nil, err
 	}
 
 	if err := mergeConfigFile(cfg, filepath.Join(root, "config.yaml")); err != nil {
@@ -453,6 +450,18 @@ func LoadConfig(root string) (*Config, error) {
 
 	if err := validateConfig(cfg); err != nil {
 		return nil, err
+	}
+	return cfg, nil
+}
+
+// loadInheritedConfig returns layers 1-2 of LoadConfig: the built-in defaults
+// with the global config.yaml overlaid. It is what a project config inherits.
+func loadInheritedConfig() (*Config, error) {
+	cfg := DefaultConfig()
+	if globalRoot, err := GlobalRoot(); err == nil {
+		if err := mergeConfigFile(cfg, filepath.Join(globalRoot, "config.yaml")); err != nil {
+			return nil, fmt.Errorf("global config: %w", err)
+		}
 	}
 	return cfg, nil
 }
@@ -471,11 +480,17 @@ func mergeConfigFile(cfg *Config, path string) error {
 		// Applied in memory even if the write fails, so a read-only config
 		// never blocks loading.
 		data = migrated
+		// Write to the real file: renaming over a symlinked config.yaml
+		// (e.g. one pointing into a dotfiles repo) would replace the link.
+		target := path
+		if resolved, err := filepath.EvalSymlinks(path); err == nil {
+			target = resolved
+		}
 		perm := os.FileMode(0644)
-		if st, err := os.Stat(path); err == nil {
+		if st, err := os.Stat(target); err == nil {
 			perm = st.Mode().Perm()
 		}
-		if err := AtomicWrite(path, data, perm); err != nil {
+		if err := AtomicWrite(target, data, perm); err != nil {
 			fmt.Fprintf(os.Stderr, "warning: could not migrate BM25 thresholds in %s: %v\n", path, err)
 		}
 	}

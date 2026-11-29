@@ -70,9 +70,14 @@ func AppendProjectSignal(root string, s SignalConfig) error {
 	signals := mappingValueOrAdd(priming, "signals")
 	if signals.Kind == yaml.ScalarNode && signals.Tag == "!!null" {
 		*signals = yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
-		// A project signals list replaces the default one on load, so seed
-		// the new list with the built-in defaults to keep them in effect.
-		for _, d := range DefaultConfig().Priming.Signals {
+		// A project signals list replaces the inherited one on load, so seed
+		// the new list with the effective inherited signals (defaults plus
+		// the global config) to keep them in effect.
+		inherited, err := loadInheritedConfig()
+		if err != nil {
+			return err
+		}
+		for _, d := range inherited.Priming.Signals {
 			var dn yaml.Node
 			if err := dn.Encode(d); err != nil {
 				return fmt.Errorf("encode default signal: %w", err)

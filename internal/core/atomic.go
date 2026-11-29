@@ -2,17 +2,41 @@
 package core
 
 import (
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 )
+
+// createAtomicTemp creates the unique temp file for path with mode perm. The
+// file is created with that mode directly (O_EXCL), so the kernel applies the
+// process umask exactly as os.WriteFile would, with no chmod and no
+// process-global umask read (syscall.Umask is racy under concurrency).
+func createAtomicTemp(path string, perm os.FileMode) (*os.File, error) {
+	dir, base := filepath.Dir(path), filepath.Base(path)
+	for range 100 {
+		var r [8]byte
+		if _, err := rand.Read(r[:]); err != nil {
+			return nil, err
+		}
+		name := filepath.Join(dir, "."+base+"."+hex.EncodeToString(r[:])+".tmp")
+		f, err := os.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, perm)
+		if errors.Is(err, os.ErrExist) {
+			continue
+		}
+		return f, err
+	}
+	return nil, fmt.Errorf("could not create unique temp file in %s", dir)
+}
 
 // AtomicWrite writes data to path using write-to-temp-then-rename for POSIX atomicity.
 // The temp file is unique per call (dot-prefixed, in the target's directory), so
 // concurrent writers never share it; the last rename wins with one complete version.
 // The temp file is removed on any failure.
 func AtomicWrite(path string, data []byte, perm os.FileMode) error {
-	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*.tmp")
+	f, err := createAtomicTemp(path, perm)
 	if err != nil {
 		return fmt.Errorf("atomic write %s: %w", path, err)
 	}
@@ -25,9 +49,6 @@ func AtomicWrite(path string, data []byte, perm os.FileMode) error {
 	}
 	if err == nil {
 		err = f.Close()
-	}
-	if err == nil {
-		err = os.Chmod(tmp, perm) // CreateTemp creates 0600
 	}
 	if err == nil {
 		err = os.Rename(tmp, path)
