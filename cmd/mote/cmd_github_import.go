@@ -87,7 +87,11 @@ func runGithubImport(cmd *cobra.Command, args []string) error {
 	created, skipped, errCount := importGithubIssues(mm, im, repo, issues, existingSourceIssues)
 
 	// Rebuild indices
-	if allMotes, _ := mm.RebuildIndexLocked(im); allMotes != nil {
+	allMotes, err := mm.RebuildIndexLocked(im)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "warning: rebuild index: %v\n", err)
+	}
+	if allMotes != nil {
 		if withGlobal, err := readAllWithGlobal(mm); err == nil {
 			_ = rebuildMoteBM25(root, withGlobal)
 		}

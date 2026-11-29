@@ -3,6 +3,7 @@ package main
 
 import (
 	"fmt"
+	"os"
 
 	"github.com/spf13/cobra"
 	"motes/internal/core"
@@ -93,7 +94,9 @@ func runPlan(cmd *cobra.Command, args []string) error {
 	}
 
 	// Rebuild index
-	_, _ = mm.RebuildIndexLocked(im)
+	if _, err := mm.RebuildIndexLocked(im); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: rebuild index: %v\n", err)
+	}
 
 	fmt.Printf("Created %d children under %s:\n", len(created), parentID)
 	for _, m := range created {

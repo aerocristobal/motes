@@ -90,7 +90,9 @@ func runMigrate(cmd *cobra.Command, args []string) error {
 	}
 
 	// Rebuild index
-	_, _ = mm.RebuildIndexLocked(im)
+	if _, err := mm.RebuildIndexLocked(im); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: rebuild index: %v\n", err)
+	}
 
 	// Archive original
 	archivePath := memPath + ".migrated." + time.Now().Format("20060102")

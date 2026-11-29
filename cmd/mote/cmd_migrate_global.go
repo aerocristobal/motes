@@ -3,6 +3,7 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -136,7 +137,9 @@ func runMigrateGlobal(cmd *cobra.Command, args []string) error {
 	}
 
 	// Rebuild local index
-	_, _ = mm.RebuildIndexLocked(core.NewIndexManager(root))
+	if _, err := mm.RebuildIndexLocked(core.NewIndexManager(root)); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: rebuild index: %v\n", err)
+	}
 
 	fmt.Printf("Migrated %d knowledge motes to global storage.\n", migrated)
 	return nil
