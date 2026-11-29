@@ -87,7 +87,7 @@ func TestApplyVision_VotedTextIsExact(t *testing.T) {
 				t.Fatalf("create: %v", err)
 			}
 			cfg := core.DefaultConfig()
-			one := Vision{Type: kind, Action: "sig_" + kind, SourceMotes: []string{m.ID}, Rationale: text, Tags: []string{"a"}, Severity: "low"}
+			one := Vision{Type: kind, Action: "sig_" + kind, SourceMotes: []string{m.ID}, Rationale: text, Tags: []string{"a", "b"}, Severity: "low"}
 			v := mergeAgreedVisions([]Vision{one, one}, 3)
 			if v.Agreement == 0 {
 				t.Fatal("expected agreement recorded")

@@ -62,7 +62,7 @@ The PRD's problem statement centers on selective, relationship-aware, self-maint
 > As an agent session starting work
 > I want signal-discovery visions accepted in dream review to register themselves in the seed-selector config automatically
 
-**Evidence:** `internal/dream/prescanner.go` discovers access-pattern signals and emits `signal_discovery` visions; `internal/core/seed.go` reads signals from `.memory/config.yaml`; but applying an accepted vision requires a manual config edit — the pipeline is one-way (docs/maintenance.md confirms manual registration).
+**Evidence:** `internal/dream/prescanner.go` discovers access-pattern signals and emits `signal_discovery` visions; `internal/core/seed.go` reads signals from `.memory/config.yaml`; and `ApplyVision` already writes accepted `signal` visions into the project config, so registration is not manual. The gap is validation (STORY-DRM-004): signals were written with empty tags or identical trigger and boost tags, which have no effect on seed selection. Remaining work is lifecycle and telemetry (the stories below), not the write path.
 
 **Stories:**
 - **STORY-SIGNAL-001: Auto-register accepted signal visions** — AC: accepting a `signal_discovery` vision in `mote dream --review` writes the signal into `.memory/config.yaml` atomically; rejection leaves config untouched; the dream log records the registration.

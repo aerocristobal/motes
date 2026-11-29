@@ -261,9 +261,9 @@ func TestApply_LinkSuggestion_MissingLinkType(t *testing.T) {
 // types in core.ValidLinkTypes, instead of failing apply.
 func TestApply_LinkSuggestion_AdvisoryAliases(t *testing.T) {
 	cases := []struct {
-		name       string
-		incoming   string
-		canonical  string // resulting edge type the source mote should hold
+		name      string
+		incoming  string
+		canonical string // resulting edge type the source mote should hold
 	}{
 		{"survivorship_risk -> relates_to", "survivorship_risk", "relates_to"},
 		{"assumption_risk -> relates_to", "assumption_risk", "relates_to"},
@@ -349,9 +349,9 @@ func TestApply_Signal(t *testing.T) {
 
 	vr := NewVisionReviewerWithConfig(vw, mm, im, root, cfg)
 	v := Vision{
-		Type:   "signal",
-		Action: "test_signal",
-		Tags:   []string{"testing"},
+		Type:      "signal",
+		Action:    "test_signal",
+		Tags:      []string{"testing", "ci"}, // first = trigger, rest = boost (STORY-DRM-004)
 		Rationale: "Test signal pattern",
 	}
 

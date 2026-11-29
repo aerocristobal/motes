@@ -472,23 +472,85 @@ func ApplyVision(v Vision, mm *core.MoteManager, im *core.IndexManager, root str
 		if cfg == nil || root == "" {
 			return fmt.Errorf("signal apply requires config access (use NewVisionReviewerWithConfig)")
 		}
+		projectSignals, err := core.LoadProjectSignals(root)
+		if err != nil {
+			return fmt.Errorf("load project signals: %w", err)
+		}
+		trigger, boost, err := validateSignalVision(v, append(projectSignals, cfg.Priming.Signals...))
+		if err != nil {
+			return err
+		}
 		signal := core.SignalConfig{
 			Name:        v.Action,
 			Type:        "co_access",
 			Description: v.Rationale,
-			TriggerTags: v.Tags,
-			BoostTags:   v.Tags,
+			TriggerTags: trigger,
+			BoostTags:   boost,
 			BoostAmount: 0.3,
 		}
-		cfg.Priming.Signals = append(cfg.Priming.Signals, signal)
-		if err := core.SaveConfig(root, cfg); err != nil {
-			return fmt.Errorf("save config: %w", err)
+		if err := core.AppendProjectSignal(root, signal); err != nil {
+			return fmt.Errorf("save signal: %w", err)
 		}
+		cfg.Priming.Signals = append(cfg.Priming.Signals, signal)
 		fmt.Printf("  -> Added co_access signal %q to config\n", signal.Name)
 	case "dominant_mote_review", "decay_risk":
 		// Informational advisory visions — no automated mutation.
 	}
 	return nil
+}
+
+// validateSignalVision derives trigger and boost tags from a signal vision and
+// rejects proposals that could not change priming. Tags are deduplicated in
+// order (case-insensitively, matching seed selection); the first tag is the
+// trigger and the rest are boosts. It rejects: no tags, no boost tags, invalid
+// tag text, and a signal identical (order-insensitively) to one in existing.
+func validateSignalVision(v Vision, existing []core.SignalConfig) (trigger, boost []string, err error) {
+	var tags []string
+	seen := map[string]bool{}
+	for _, t := range v.Tags {
+		if err := security.ValidateTag(t); err != nil {
+			return nil, nil, fmt.Errorf("signal vision has invalid tag %q: %w", t, err)
+		}
+		if k := strings.ToLower(t); !seen[k] {
+			seen[k] = true
+			tags = append(tags, t)
+		}
+	}
+	switch {
+	case len(tags) == 0:
+		return nil, nil, fmt.Errorf("signal vision has no tags")
+	case len(tags) == 1:
+		return nil, nil, fmt.Errorf("signal vision needs a trigger tag and at least one distinct boost tag, got only %q", tags[0])
+	}
+	trigger, boost = tags[:1], tags[1:]
+	for _, e := range existing {
+		if sameTagSet(e.TriggerTags, trigger) && sameTagSet(e.BoostTags, boost) {
+			return nil, nil, fmt.Errorf("signal vision duplicates existing signal %q", e.Name)
+		}
+	}
+	return trigger, boost, nil
+}
+
+// sameTagSet reports whether a and b hold the same tags, ignoring order,
+// case and repeats.
+func sameTagSet(a, b []string) bool {
+	set := func(tags []string) map[string]bool {
+		m := make(map[string]bool, len(tags))
+		for _, t := range tags {
+			m[strings.ToLower(t)] = true
+		}
+		return m
+	}
+	sa, sb := set(a), set(b)
+	if len(sa) != len(sb) {
+		return false
+	}
+	for k := range sa {
+		if !sb[k] {
+			return false
+		}
+	}
+	return true
 }
 
 // splitTitleBody splits rationale text into title (first line) and body (rest).

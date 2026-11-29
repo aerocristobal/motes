@@ -392,6 +392,7 @@ Your ENTIRE response must be this JSON object. No text before or after.
 
 Vision types: link_suggestion, contradiction, tag_refinement, staleness, compression, signal, merge_suggestion, action_extraction.
 Vision actions: add_link, remove, split_tag, deprecate, compress, add_signal, merge, add_action.
+For signal visions, list tags as [trigger, boost...]: the first tag is the trigger and the remaining tags are boosted when it matches; at least two distinct valid tags are required.
 If no findings for a category, use an empty array [].
 `
 
@@ -520,6 +521,7 @@ Required format:
 
 Vision types: link_suggestion, contradiction, tag_refinement, staleness, compression, signal, merge_suggestion, action_extraction.
 Vision actions: add_link, remove, split_tag, deprecate, compress, add_signal, merge, add_action.
+For signal visions, list tags as [trigger, boost...]: the first tag is the trigger and the remaining tags are boosted when it matches; at least two distinct valid tags are required.
 If no findings for a category, use an empty array [].
 `
 

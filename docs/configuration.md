@@ -215,6 +215,10 @@ priming:
 
 When any `trigger_tags` match the current context, motes with `boost_tags` get `boost_amount` added to their score.
 
+A `co_access` signal only takes effect when it has at least one trigger tag and at least one boost tag that is not also a trigger tag; otherwise it is skipped (or boosts only itself). `mote doctor` reports each such signal as an advisory (report only, never fatal).
+
+**Dream-proposed signals.** An accepted `signal` vision from the dream cycle is derived from its `tags` list: the first tag is the trigger and the remaining tags are the boosts. The proposal is rejected, and `config.yaml` left untouched, when it has fewer than two distinct tags, any tag is not a valid tag (letters, digits, `.`, `_`, `-`), or an identical signal (same trigger set and boost set, in any order) already exists in the project config or earlier in the same review. Accepted signals are appended to the project `config.yaml` only (global-layer and default values are not written into it), and comments and key order in the file are preserved. If the project file has no `priming.signals` list yet, the new list starts with the built-in signals, because a project list replaces the default one.
+
 ### dream
 
 Controls the headless LLM maintenance cycle.
