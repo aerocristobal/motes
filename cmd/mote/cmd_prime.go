@@ -499,7 +499,7 @@ func runPrimeInner(cmd *cobra.Command, args []string) error {
 			}
 
 			seeds := ss.SelectSeeds(topic, ambient)
-			matchedTags := core.ExtractKeywords(topic)
+			matchedTags := matchedTagsFor(topic, idx)
 			traverser := core.NewGraphTraverser(idx, scorer, cfg.Scoring)
 			results := traverser.Traverse(seeds, matchedTags, func(id string) (*core.Mote, error) {
 				return mm.Read(id)
@@ -521,7 +521,7 @@ func runPrimeInner(cmd *cobra.Command, args []string) error {
 	if len(args) > 0 {
 		topic := strings.Join(args, " ")
 		seeds := ss.SelectSeeds(topic, ambient)
-		matchedTags := core.ExtractKeywords(topic)
+		matchedTags := matchedTagsFor(topic, idx)
 		traverser := core.NewGraphTraverser(idx, scorer, cfg.Scoring)
 		results := traverser.Traverse(seeds, matchedTags, func(id string) (*core.Mote, error) {
 			return mm.Read(id)
