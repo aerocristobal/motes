@@ -342,13 +342,12 @@ SessionStart/compact → mote prime --hook --mode=compact
 SessionStart/clear   → mote prime --hook --mode=startup
 PreCompact           → mote prime --hook --mode=compact
 UserPromptSubmit     → mote prompt-context
-Stop                 → mote session-end --hook
+Stop                 → mote session-end --hook   (flush access reads only)
 ```
 
 Plus a soft-warning **`.git/hooks/pre-commit`** that whispers when no
 active task mote exists, and the equivalent Codex/Gemini hook sets (Gemini
-gets `300000ms` timeouts so its default 60s doesn't kill the
-session-end flush).
+gets `300000ms` timeouts as headroom for the session-end flush).
 
 The `MOTE_AGENT_KIND=…` env-var prefix on every hook line is what enables
 the **per-agent provider override** layer in `LoadConfig`
