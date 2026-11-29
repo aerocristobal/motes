@@ -369,3 +369,29 @@ func TestSetCalibration(t *testing.T) {
 		t.Errorf("calibrated content_similarity out of expected range: %.3f", idx.Thresholds.ContentSimilarity)
 	}
 }
+
+// The auto-link bar sits just above the best single-term score at every
+// corpus size, and grows with the corpus.
+func TestLinkingThreshold_TracksMaxIDF(t *testing.T) {
+	prev := 0.0
+	for _, n := range []int{4, 10, 50, 550, 5000} {
+		got := LinkingThreshold(n)
+		if got <= maxIDF(n) {
+			t.Errorf("N=%d: threshold %.2f must exceed maxIDF %.2f", n, got, maxIDF(n))
+		}
+		if got > 1.2*maxIDF(n) {
+			t.Errorf("N=%d: threshold %.2f too far above maxIDF %.2f", n, got, maxIDF(n))
+		}
+		if got <= prev {
+			t.Errorf("N=%d: threshold %.2f not increasing (prev %.2f)", n, got, prev)
+		}
+		prev = got
+	}
+	if got := LinkingThreshold(4); got >= 2 {
+		t.Errorf("N=4 threshold %.2f should be low enough for a tiny project to link", got)
+	}
+	idx := BuildBM25Index([]Chunk{{ID: "a", Text: "alpha"}, {ID: "b", Text: "beta"}})
+	if got, want := idx.ThresholdFor("linking"), LinkingThreshold(2); got != want {
+		t.Errorf("ThresholdFor(linking) = %.2f, want %.2f", got, want)
+	}
+}

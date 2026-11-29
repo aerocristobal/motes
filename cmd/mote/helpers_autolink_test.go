@@ -119,3 +119,81 @@ func TestAppendAutoLinks_RelatedMoteStillLinks(t *testing.T) {
 		t.Errorf("related mote should be auto-linked, body: %s", newMote.Body)
 	}
 }
+
+// motes-Tdn7s531x5skd4m9h: linking.min_score is adaptive. In a 4-mote project a
+// loosely related memory (BM25 score ~2, under the old fixed 6.0 but over the
+// adaptive ~1.3) links; an explicit non-default min_score is still honoured.
+func TestAppendAutoLinks_AdaptiveSmallProjectLinks(t *testing.T) {
+	root, cleanup := setupIntegrationTest(t)
+	defer cleanup()
+	mm := core.NewMoteManager(root)
+
+	existing, err := mm.Create("decision", "Cache invalidation strategy", core.CreateOpts{
+		Body: "Decided on write-through invalidation and short TTLs.",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedUnrelatedMotes(t, mm, 2)
+	newMote, err := mm.Create("lesson", "Notes about caching", core.CreateOpts{
+		Body: "Invalidation on write fixed stale logins.",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	all, _ := mm.ReadAll()
+	if len(all) != 4 {
+		t.Fatalf("corpus = %d motes, want 4", len(all))
+	}
+
+	strict := core.DefaultConfig()
+	strict.Linking.MinScore = 50
+	blocked := *newMote
+	if err := appendAutoLinks(mm, &blocked, all, strict); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(blocked.Body, "[["+existing.ID+"]]") {
+		t.Errorf("explicit min_score=50 should block the link: %s", blocked.Body)
+	}
+
+	if err := appendAutoLinks(mm, newMote, all, core.DefaultConfig()); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(newMote.Body, "[["+existing.ID+"]]") {
+		t.Errorf("related mote should auto-link in a 4-mote project, body: %s", newMote.Body)
+	}
+}
+
+// A single incidental shared word never links, at N=50 and N=550.
+func TestAppendAutoLinks_AdaptiveSingleWordNeverLinks(t *testing.T) {
+	for _, n := range []int{50, 550} {
+		t.Run(fmt.Sprintf("N=%d", n), func(t *testing.T) {
+			root, cleanup := setupIntegrationTest(t)
+			defer cleanup()
+			mm := core.NewMoteManager(root)
+			rare, err := mm.Create("decision", "Quokka habitat survey", core.CreateOpts{
+				Body: "Zanzibar quokka census notes. " + seedParagraph,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			seedUnrelatedMotes(t, mm, n-2)
+			newMote, err := mm.Create("lesson", "Storage planning", core.CreateOpts{
+				Body: "Zanzibar is the only word shared with anything else here. " + seedParagraph,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			all, _ := mm.ReadAll()
+			if len(all) != n {
+				t.Fatalf("corpus = %d motes, want %d", len(all), n)
+			}
+			if err := appendAutoLinks(mm, newMote, all, core.DefaultConfig()); err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(newMote.Body, "[["+rare.ID+"]]") {
+				t.Errorf("single shared word linked at N=%d: %s", n, newMote.Body)
+			}
+		})
+	}
+}

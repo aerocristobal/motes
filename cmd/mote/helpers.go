@@ -252,13 +252,20 @@ func appendAutoLinks(mm *core.MoteManager, m *core.Mote, allMotes []*core.Mote, 
 	query := m.Title + " " + m.Body
 	results := idx.Search(query, cfg.Linking.MaxAutoLinks+1) // +1 to allow for self-filtering
 
+	// linking.min_score at its default (or unset) means "adaptive": scale the
+	// bar with corpus size. An explicit non-default value is honoured as is.
+	minScore := cfg.Linking.MinScore
+	if minScore <= 0 || minScore == core.DefaultLinkingMinScore {
+		minScore = idx.ThresholdFor("linking")
+	}
+
 	// Filter: exclude self, below threshold
 	var links []string
 	for _, r := range results {
 		if r.Chunk.ID == m.ID {
 			continue
 		}
-		if r.Score < cfg.Linking.MinScore {
+		if r.Score < minScore {
 			continue
 		}
 		links = append(links, r.Chunk.ID)
