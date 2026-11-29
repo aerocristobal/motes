@@ -173,6 +173,30 @@ Adding a new error site:
 
 `jsonenv.WrapError` **panics** if invoked with an empty `code`. This is deliberate — silent malformed envelopes would be worse than a crash in development.
 
+### 4.10 `doctor.report.v1` — `mote doctor --json`
+
+Source: `cmd/mote/cmd_doctor.go::DoctorOutput`. The exit code is unchanged by `--json` (1 on integrity errors, or on advisories with `--strict`) and is mirrored in `exit_code`. Findings are emitted on stdout; human-readable `--verbose` lines are suppressed.
+
+| Field | Type | Required | Notes |
+|-------|------|----------|-------|
+| `status` | string | yes | `pass` or `fail` (`fail` iff `exit_code` is `1`). |
+| `exit_code` | int | yes | The exit code `mote doctor` returns for this report. |
+| `strict` | bool | yes | Whether `--strict` was set. |
+| `summary` | object | yes | Counts by severity. |
+| `summary.errors`, `summary.advisories`, `summary.total` | int | yes | |
+| `findings` | `[]object` | yes | Always an array — `[]` when clean, never `null`. |
+| `findings[].severity` | string | yes | `error` (integrity failure or a failed check/repair) or `advisory` (housekeeping). |
+| `findings[].category` | string | yes | e.g. `broken_link`, `circular_dep`, `orphaned_edge`, `stale`, `isolated`, `overloaded_tag`, `bloat`, `cross_project_ref`. Unknown categories are treated as `error`. |
+| `findings[].mote_id` | string | yes | Mote ID, `a->b` for edges, `tag:<name>`, or `-` when not mote-specific. |
+| `findings[].detail` | string | yes | Display text; do not match on it. |
+| `warnings` | `[]string` | yes | Graph-complexity and provider advisories (never affect exit code, not even with `--strict`). `[]` when none. |
+
+Severity by category: errors include `broken_link`, `circular_dep`, `orphaned_edge`, `unsafe_path`, `git_hook_drift`, `instruction_doc_drift`, `undocumented_json_shape`, `json_schema_doc_missing`; advisories are `stale`, `isolated`, `overloaded_tag`, `bloat`, `contradiction`, `deprecated_dep`, `test_mote`, `cross_project_ref`. `git_hook_fix`, `instruction_doc_fix` and `git_hook_check` (a repair or check that could not run) are errors too.
+
+```bash
+MOTE_JSON_ENVELOPE=1 mote doctor --json | jq '.data.findings[] | select(.severity=="error")'
+```
+
 ---
 
 ## 5. `--format json` is documented as non-stable
@@ -207,7 +231,7 @@ $ MOTE_JSON_ENVELOPE=1 mote ls --status=does-not-exist --json
 
 ## 8. Drift detection
 
-`mote doctor` cross-checks the list returned by `internal/jsonenv.RegisteredShapes()` against this file. A registered shape that is not mentioned here becomes an `undocumented_json_shape` integrity issue and pushes doctor's exit code to `1`. A missing `docs/JSON_SCHEMA.md` becomes a `json_schema_doc_missing` issue. Run `mote doctor` after adding a new `--json` emitter.
+`mote doctor` cross-checks the list returned by `internal/jsonenv.RegisteredShapes()` against this file. A registered shape that is not mentioned here becomes an `undocumented_json_shape` integrity issue and pushes doctor's exit code to `1` (it is an `error`-severity finding). A missing `docs/JSON_SCHEMA.md` becomes a `json_schema_doc_missing` issue. Both checks run only inside the motes source tree (cwd has a `go.mod` declaring `module motes` and an `internal/jsonenv` directory); in any other project they are skipped and produce no finding. Run `mote doctor` after adding a new `--json` emitter.
 
 ---
 

@@ -294,6 +294,8 @@ mote doctor                          # Graph integrity: broken links, orphans, c
 mote doctor --cross-project          # Also validate cross-project references across sibling projects
 mote doctor --verbose                # Per-section status lines for the instruction-doc reconciliation check
 mote doctor --fix                    # Repair mote-managed git-hook drift and instruction-doc divergence in place
+mote doctor --strict                 # Also exit 1 on advisory findings (stale, isolated, overloaded tags, bloat, ...); default exit 1 only for integrity errors
+mote doctor --json                   # Findings as JSON (doctor.report.v1): severity, category, mote_id, detail, plus counts
 mote clean-links                     # Remove dead link references from frontmatter
 mote clean-links --global --dry-run  # Preview which global refs would be stripped
 mote stats                  # Health dashboard

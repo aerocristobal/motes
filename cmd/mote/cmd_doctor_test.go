@@ -67,7 +67,12 @@ func TestDoctorChecks_OrphanedEdge(t *testing.T) {
 	existingID := motes[0].ID
 
 	// Add edge pointing to a non-existent mote
-	im.AddEdge(core.Edge{Source: existingID, Target: "ghost-mote-id", EdgeType: "depends_on"})
+	// The ghost shares the local project prefix: a missing LOCAL target.
+	// (An unknown prefix would be a cross_project_ref advisory instead.)
+	ghostID := extractMotePrefix(existingID) + "-ghost-mote-id"
+	if err := im.AddEdge(core.Edge{Source: existingID, Target: ghostID, EdgeType: "depends_on"}); err != nil {
+		t.Fatal(err)
+	}
 	idx, _ := im.Load()
 
 	moteMap := map[string]*core.Mote{existingID: motes[0]}
@@ -85,7 +90,7 @@ func TestDoctorChecks_OrphanedEdge(t *testing.T) {
 	}
 	found := false
 	for _, iss := range orphaned {
-		if strings.Contains(iss.Detail, "ghost-mote-id") && strings.Contains(iss.Detail, "not found") {
+		if strings.Contains(iss.Detail, ghostID) && strings.Contains(iss.Detail, "not found") {
 			found = true
 		}
 	}

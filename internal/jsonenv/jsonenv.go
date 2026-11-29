@@ -176,6 +176,7 @@ func RegisteredShapes() []string {
 		"show.long.v1",
 		"show.execution-only.v1",
 		"context.list.v1",
+		"doctor.report.v1",
 		"error.v1",
 	}
 }
