@@ -128,7 +128,7 @@ Project-local hooks load only when the project `.codex/` layer is **trusted**. I
 |------|---------|
 | **SessionStart** | Primes context at session start with scored mote selection. Same `additionalContext` JSON shape Claude Code uses. The combined `startup\|resume\|clear` matcher covers all three Codex session sources (Codex doesn't have a separate `compact` event). |
 | **UserPromptSubmit** | Injects per-prompt context (active task progress, relevant motes). Runs on every user message. |
-| **Stop** | Flushes the access batch, creates a session summary mote, runs co-access linking, and updates the global quality ledger. Runs on every conversation turn that ends. May take 1–3 minutes on large projects (full graph rebuild). |
+| **Stop** | Flushes the access batch at the end of every turn (and records the reads in `.memory/.session_ledger.jsonl`) and prints `{}`. Fast; nothing else runs. Codex has no session-end event, so there is no automatic full routine: run `mote session-end` yourself to create the session summary and run co-access linking over the accumulated ledger (the ledger is capped at 4 MiB, dropping the oldest entries, until you do). |
 
 ---
 

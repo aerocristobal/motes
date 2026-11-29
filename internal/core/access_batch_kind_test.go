@@ -72,7 +72,11 @@ func applyBatch(t *testing.T, mm *MoteManager, lines ...string) (int, int) {
 	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	return mm.processAndApplyBatch(path)
+	ac, mc, err := mm.processAndApplyBatch(path)
+	if err != nil {
+		t.Fatalf("processAndApplyBatch: %v", err)
+	}
+	return ac, mc
 }
 
 func snapshotExists(mm *MoteManager, id string) bool {

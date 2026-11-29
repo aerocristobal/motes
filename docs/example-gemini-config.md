@@ -4,7 +4,7 @@ This shows a complete `~/.gemini/settings.json` with all motes hooks installed a
 
 Hooks and `context.fileName` are installed automatically by `mote onboard` when `~/.gemini/` is detected (or pass `--gemini` explicitly). You can also add them manually using the format below.
 
-> **Important:** Gemini CLI hook timeouts are in **milliseconds** (default 60000 = 60s), unlike Codex (seconds, default 600). `mote session-end --hook` only flushes the access batch and is fast, but the explicit `timeout` is kept as headroom.
+> **Important:** Gemini CLI hook timeouts are in **milliseconds** (default 60000 = 60s), unlike Codex (seconds, default 600). `mote session-end --detach` returns immediately (it starts the full routine in a background process), but the explicit `timeout` is kept as headroom.
 
 ---
 
@@ -44,7 +44,7 @@ Hooks and `context.fileName` are installed automatically by `mote onboard` when 
           {
             "name": "mote-session-end",
             "type": "command",
-            "command": "mote session-end --hook",
+            "command": "mote session-end --detach",
             "timeout": 300000
           }
         ]
@@ -84,7 +84,7 @@ The repo file is identical to the user-tier example above, except:
 |------|---------|
 | **SessionStart** | Primes context at session start with scored mote selection. Combined `startup\|resume\|clear` matcher covers all three Gemini session sources. |
 | **BeforeAgent** | Injects per-prompt context (active task progress, relevant motes). Gemini's analog of Claude's `UserPromptSubmit` — fires after the user submits a prompt but before the agent loop runs. |
-| **SessionEnd** | Flushes the pending access batch and prints `{}`; it does not create a session summary or link motes. Fires when the session ends (`exit`, `clear`). Run `mote session-end` explicitly for the full routine. |
+| **SessionEnd** | Fires when the session ends (`exit`, `clear`). Starts the full `mote session-end` routine (flush, session summary, co-access linking, concept enrichment, prime hit-rate stats) in a detached background process and prints `{}` at once; progress is logged to `.memory/.session_end.log`. Gemini has no per-turn flush hook here, so the whole session's reads are still in the access batch when the routine runs. Re-running `mote onboard` replaces an older flush-only `mote session-end --hook` SessionEnd entry. |
 
 ---
 

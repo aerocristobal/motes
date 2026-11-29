@@ -42,7 +42,7 @@ of record.
 - MIT SPDX header at the top of every `.go` file.
 - Tabs for indentation. Verify with `gofmt`.
 - All `.memory/` writes go through `core.AtomicWrite` (write-temp, rename).
-  Reads never write — access counts are batched and flushed at session-end.
+  Reads never write — access counts are batched, flushed every turn by the Stop hook, and the full session-end routine runs once at SessionEnd (`mote session-end --detach`).
 - Storage: markdown + YAML frontmatter under `.memory/nodes/`. No database.
 
 ## Layout — where things go

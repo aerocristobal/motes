@@ -210,12 +210,21 @@ var moteLockTimeout = 10 * time.Second
 // process (even from the same goroutine) deadlocks against itself until the
 // timeout. Callers must never nest LockMote on the same ID.
 func (mm *MoteManager) LockMote(moteID string) (*FileLock, error) {
+	return mm.lockMoteWithin(moteID, moteLockTimeout)
+}
+
+// flushMoteLockTimeout is the shorter wait the access-batch flush gives a
+// contended mote: the flush runs on every agent turn and a skipped mote is
+// simply retried on the next flush, so it should not stall the turn for 10s.
+const flushMoteLockTimeout = 2 * time.Second
+
+func (mm *MoteManager) lockMoteWithin(moteID string, timeout time.Duration) (*FileLock, error) {
 	path, err := mm.moteFilePath(moteID)
 	if err != nil {
 		return nil, err
 	}
 	lock := NewFileLock(path + ".lock")
-	deadline := time.Now().Add(moteLockTimeout)
+	deadline := time.Now().Add(timeout)
 	delay := time.Millisecond
 	for {
 		acquired, err := lock.TryLock()
@@ -226,7 +235,7 @@ func (mm *MoteManager) LockMote(moteID string) (*FileLock, error) {
 			return lock, nil
 		}
 		if !time.Now().Before(deadline) {
-			return nil, fmt.Errorf("lock mote %s: timed out after %s", moteID, moteLockTimeout)
+			return nil, fmt.Errorf("lock mote %s: timed out after %s", moteID, timeout)
 		}
 		time.Sleep(delay)
 		if delay < 20*time.Millisecond {
@@ -611,7 +620,9 @@ func (mm *MoteManager) Update(moteID string, opts UpdateOpts) error {
 }
 
 // updateUnlocked applies field changes without acquiring the per-mote lock.
-// Caller must hold the lock (or ops lock) before calling.
+// The caller must already hold this mote's per-mote lock (LockMote). The ops
+// lock does not protect a mote file: Update, Claim and the access-batch flush
+// serialise on the per-mote lock alone.
 func (mm *MoteManager) updateUnlocked(moteID string, opts UpdateOpts) error {
 	m, err := mm.Read(moteID)
 	if err != nil {
@@ -1436,52 +1447,91 @@ func (mm *MoteManager) FlushAccessBatchStats() (accessCount, moteCount int, err 
 	return mm.flushBatchLocked()
 }
 
-// flushBatchLocked applies any leftover .processing file from an interrupted
-// flush, then renames the live batch to .processing and applies it, all while
-// holding LockBatch. Doing every step under the lock means two concurrent
-// flushers can never both read the same .processing file, so each record is
-// applied exactly once. processAndApplyBatch takes no other lock (it reads and
-// atomically rewrites mote files directly), so holding the batch lock across
-// it cannot invert the lock hierarchy. Counts cover the fresh batch only.
-func (mm *MoteManager) flushBatchLocked() (int, int, error) {
-	batchPath := filepath.Join(mm.root, ".access_batch.jsonl")
-	processingPath := batchPath + ".processing"
+// ErrFlushPending marks a flush that could not apply some records (a mote was
+// locked or unwritable). The records are safe in .access_batch.jsonl.processing
+// and the next flush retries them, so callers such as the per-turn hook may
+// treat it as non-fatal.
+var ErrFlushPending = errors.New("access records kept for retry")
 
+// flushBatchLocked takes LockBatch and runs flushHeld.
+func (mm *MoteManager) flushBatchLocked() (int, int, error) {
 	batchLock, err := mm.LockBatch()
 	if err != nil {
 		return 0, 0, err
 	}
 	defer func() { _ = batchLock.Unlock() }()
+	return mm.flushHeld()
+}
 
-	// Leftover from a previous crash: apply once, under the lock.
-	mm.processAndApplyBatch(processingPath)
+// flushHeld applies any leftover .processing file from an interrupted or
+// partially failed flush, then (if that fully succeeded) records the fresh
+// batch in the session ledger, renames it to .processing and applies it. The
+// caller must hold LockBatch. Doing every step under the lock means two
+// concurrent flushers can never both read the same .processing file, so each
+// record is applied exactly once.
+//
+// Lock order: batch is held while processAndApplyBatch takes one mote lock at
+// a time, so the hierarchy is ops > batch > mote > audit (docs/internals.md).
+// Counts cover the fresh batch only. A mote whose write failed stays in
+// .processing and is retried on the next flush; the error is returned.
+func (mm *MoteManager) flushHeld() (int, int, error) {
+	batchPath := filepath.Join(mm.root, ".access_batch.jsonl")
+	processingPath := batchPath + ".processing"
 
+	// Leftover from a previous crash or partial failure: apply once, under the
+	// lock. If it still cannot be fully applied, leave the fresh batch alone
+	// (renaming over .processing would drop the unapplied records).
+	if _, _, err := mm.processAndApplyBatch(processingPath); err != nil {
+		return 0, 0, err
+	}
+
+	data, err := os.ReadFile(batchPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0, 0, nil
+		}
+		return 0, 0, err
+	}
+	// The ledger gets the raw entries first: a crash before the rename leaves
+	// them in both places (a duplicate in the ledger is harmless, it is only
+	// ever read as a set), never in neither.
+	if err := mm.appendSessionLedgerLocked(data); err != nil {
+		return 0, 0, err
+	}
 	if err := os.Rename(batchPath, processingPath); err != nil {
 		if os.IsNotExist(err) {
 			return 0, 0, nil
 		}
 		return 0, 0, err
 	}
-	ac, mc := mm.processAndApplyBatch(processingPath)
-	return ac, mc, nil
+	return mm.processAndApplyBatch(processingPath)
 }
 
-// processAndApplyBatch reads a batch file, groups entries by moteID, updates motes,
-// and removes the file. Only entries that count as accesses (see
-// AccessBatchEntry.CountsAsAccess) touch motes; primed and inspect-only
-// entries are dropped. Returns (appliedAccessCount, uniqueMoteCount).
-func (mm *MoteManager) processAndApplyBatch(path string) (int, int) {
+// processAndApplyBatch reads a batch file, groups entries by moteID and applies
+// each mote's access metadata under that mote's lock (read-modify-write, so it
+// cannot lose a concurrent Update/Claim/Link). Only entries that count as
+// accesses (see AccessBatchEntry.CountsAsAccess) touch motes; primed and
+// inspect-only entries are dropped. Returns (appliedAccessCount,
+// uniqueMoteCount, err).
+//
+// The file is removed only when every mote was applied. If a lock or write
+// fails, the file is rewritten to hold just the entries of the failed motes
+// (already-applied motes must not be applied twice) and an error is returned so
+// the next flush retries them. A mote that no longer exists or cannot be parsed
+// is skipped with a warning, since retrying would never succeed.
+func (mm *MoteManager) processAndApplyBatch(path string) (int, int, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return 0, 0
+		return 0, 0, nil
 	}
 
 	type counts struct {
 		lastAccessed time.Time
 		count        int
+		lines        []string
 	}
 	grouped := map[string]*counts{}
-	accessCount := 0
+	var order []string
 
 	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
 		if line == "" {
@@ -1498,41 +1548,93 @@ func (mm *MoteManager) processAndApplyBatch(path string) (int, int) {
 		if err != nil {
 			continue
 		}
-		accessCount++
-		if g, ok := grouped[entry.MoteID]; ok {
-			g.count++
-			if t.After(g.lastAccessed) {
-				g.lastAccessed = t
-			}
-		} else {
-			grouped[entry.MoteID] = &counts{lastAccessed: t, count: 1}
+		g, ok := grouped[entry.MoteID]
+		if !ok {
+			g = &counts{lastAccessed: t}
+			grouped[entry.MoteID] = g
+			order = append(order, entry.MoteID)
+		}
+		g.count++
+		g.lines = append(g.lines, line)
+		if t.After(g.lastAccessed) {
+			g.lastAccessed = t
+		}
+	}
+	sort.Strings(order)
+
+	accessCount, moteCount := 0, 0
+	var failedLines []string
+	var failures []string
+	for _, moteID := range order {
+		g := grouped[moteID]
+		applied, err := mm.applyAccessLocked(moteID, g.lastAccessed, g.count)
+		if err != nil {
+			failures = append(failures, fmt.Sprintf("%s: %v", moteID, err))
+			failedLines = append(failedLines, g.lines...)
+			continue
+		}
+		if applied {
+			accessCount += g.count
+			moteCount++
 		}
 	}
 
-	for moteID, g := range grouped {
-		m, err := mm.Read(moteID)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "warning: flush batch: cannot read %s: %v\n", moteID, err)
-			continue
-		}
-		// Save snapshot before updating access metadata
-		snap := SnapshotMote(m)
-		if err := mm.SaveSnapshot(moteID, snap); err != nil {
-			fmt.Fprintf(os.Stderr, "warning: save snapshot %s: %v\n", moteID, err)
-		}
-		m.LastAccessed = &g.lastAccessed
-		m.AccessCount += g.count
-		out, err := SerializeMote(m)
-		if err != nil {
-			continue
-		}
-		if filePath, pathErr := mm.moteFilePath(moteID); pathErr == nil {
-			_ = AtomicWrite(filePath, out, 0644)
-		}
+	if len(failures) == 0 {
+		_ = os.Remove(path)
+		return accessCount, moteCount, nil
 	}
+	remaining := []byte(strings.Join(failedLines, "\n") + "\n")
+	if err := AtomicWrite(path, remaining, 0644); err != nil {
+		return accessCount, moteCount, fmt.Errorf("flush access batch: %s; also could not rewrite %s: %w",
+			strings.Join(failures, "; "), filepath.Base(path), err)
+	}
+	return accessCount, moteCount, fmt.Errorf("flush access batch: %d mote(s) not updated, will retry: %s: %w",
+		len(failures), strings.Join(failures, "; "), ErrFlushPending)
+}
 
-	os.Remove(path)
-	return accessCount, len(grouped)
+// applyAccessLocked applies one mote's grouped access to its file under the
+// per-mote lock. It reads the file fresh (not through the read cache, whose
+// entries are shared pointers) so the update is a true read-modify-write.
+// Returns applied=false with a nil error when the mote is skipped for good
+// (missing, unparsable or a tombstone).
+func (mm *MoteManager) applyAccessLocked(moteID string, last time.Time, n int) (bool, error) {
+	filePath, err := mm.moteFilePath(moteID)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "warning: flush batch: %s: %v\n", moteID, err)
+		return false, nil
+	}
+	timeout := flushMoteLockTimeout
+	if moteLockTimeout < timeout {
+		timeout = moteLockTimeout
+	}
+	lock, err := mm.lockMoteWithin(moteID, timeout)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = lock.Unlock() }()
+
+	m, err := ParseMote(filePath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "warning: flush batch: cannot read %s: %v\n", moteID, err)
+		return false, nil
+	}
+	if m.ForwardedTo != "" {
+		return false, nil
+	}
+	if err := mm.SaveSnapshot(moteID, SnapshotMote(m)); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: save snapshot %s: %v\n", moteID, err)
+	}
+	m.LastAccessed = &last
+	m.AccessCount += n
+	out, err := SerializeMote(m)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "warning: flush batch: serialize %s: %v\n", moteID, err)
+		return false, nil
+	}
+	if err := AtomicWrite(filePath, out, 0644); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // Link creates a link from sourceID to targetID with the given type.
@@ -1971,42 +2073,86 @@ func (mm *MoteManager) PurgeTrash(retentionDays int, all bool) ([]string, error)
 }
 
 // LinkLocked links sourceID to targetID under the full lock hierarchy
-// (see docs/internals.md "Lock hierarchy"): per-mote locks for source and
-// target in ascending ID order (one lock if they are equal), then the ops
-// lock. This serialises against Update/Claim, which take the same mote locks,
-// so a concurrent link and update of one mote never lose each other's write.
-// Link itself must not call LockMote: the locks are already held.
+// (see docs/internals.md "Lock hierarchy"): the ops lock first (blocking, so a
+// link queued behind a long session-end or synthesize holds no mote locks and
+// cannot make Update/Claim time out), then the per-mote locks for source and
+// target in ascending ID order (one lock if they are equal). This serialises
+// against Update/Claim, which take the same mote locks, so a concurrent link
+// and update of one mote never lose each other's write. Link itself must not
+// call LockMote: the locks are already held.
+//
+// Callers that already hold the ops lock must use LinkWithMoteLocks instead:
+// this method takes ops again and would deadlock against itself.
 func (mm *MoteManager) LinkLocked(sourceID, linkType, targetID string, im *IndexManager) error {
-	release, err := mm.lockMotes(sourceID, targetID)
-	if err != nil {
-		return err
-	}
-	defer release()
-
 	opsLock, err := mm.LockOps()
 	if err != nil {
 		return err
 	}
-	defer opsLock.Unlock()
+	defer func() { _ = opsLock.Unlock() }()
 
-	return mm.Link(sourceID, linkType, targetID, im)
+	return mm.LinkWithMoteLocks(sourceID, linkType, targetID, im)
 }
 
 // UnlinkLocked is LinkLocked's counterpart for removing a link; same lock order.
 func (mm *MoteManager) UnlinkLocked(sourceID, linkType, targetID string, im *IndexManager) error {
+	opsLock, err := mm.LockOps()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = opsLock.Unlock() }()
+
+	return mm.UnlinkWithMoteLocks(sourceID, linkType, targetID, im)
+}
+
+// LinkWithMoteLocks is Link under the per-mote locks of source and target
+// (ascending ID order). The caller MUST already hold the ops lock (LockOps),
+// as `mote session-end` and `mote constellation synthesize` do; it must not
+// hold either mote's lock. It does not take ops itself, so it is safe to call
+// from inside a long ops-held run.
+func (mm *MoteManager) LinkWithMoteLocks(sourceID, linkType, targetID string, im *IndexManager) error {
 	release, err := mm.lockMotes(sourceID, targetID)
 	if err != nil {
 		return err
 	}
 	defer release()
+	return mm.Link(sourceID, linkType, targetID, im)
+}
 
-	opsLock, err := mm.LockOps()
+// UnlinkWithMoteLocks is the Unlink counterpart of LinkWithMoteLocks; the
+// caller MUST already hold the ops lock.
+func (mm *MoteManager) UnlinkWithMoteLocks(sourceID, linkType, targetID string, im *IndexManager) error {
+	release, err := mm.lockMotes(sourceID, targetID)
 	if err != nil {
 		return err
 	}
-	defer opsLock.Unlock()
-
+	defer release()
 	return mm.Unlink(sourceID, linkType, targetID, im)
+}
+
+// AppendBody appends suffix to a mote's body under its per-mote lock, as a
+// read-modify-write of the file's current content (so it cannot lose a
+// concurrent Update). Safe to call while holding the ops lock.
+func (mm *MoteManager) AppendBody(moteID, suffix string) error {
+	filePath, err := mm.moteFilePath(moteID)
+	if err != nil {
+		return err
+	}
+	lock, err := mm.LockMote(moteID)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Unlock() }()
+
+	m, err := ParseMote(filePath)
+	if err != nil {
+		return err
+	}
+	m.Body += suffix
+	data, err := SerializeMote(m)
+	if err != nil {
+		return err
+	}
+	return AtomicWrite(filePath, data, 0644)
 }
 
 // MoteSnapshot captures the state of a mote at a point in time.

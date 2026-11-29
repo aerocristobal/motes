@@ -980,8 +980,11 @@ func desiredHooks() []hookSpec {
 		{"PreCompact", "", claudeAgentKindPrefix + "mote prime --hook --mode=compact"},
 		// UserPromptSubmit for per-prompt context
 		{"UserPromptSubmit", "", claudeAgentKindPrefix + "mote prompt-context"},
-		// Stop hook for guaranteed session-end
+		// Stop flushes pending reads every turn (and records them in the session
+		// ledger); SessionEnd then runs the full routine detached, so the slow
+		// work never blocks the agent's exit.
 		{"Stop", "", claudeAgentKindPrefix + "mote session-end --hook"},
+		{"SessionEnd", "", claudeAgentKindPrefix + "mote session-end --detach"},
 	}
 }
 
@@ -1384,10 +1387,12 @@ const geminiAgentKindPrefix = "MOTE_AGENT_KIND=gemini "
 // Three differences from desiredCodexHooks:
 //   - BeforeAgent (Gemini's name for the user-prompt-submit lifecycle moment)
 //     instead of UserPromptSubmit.
-//   - SessionEnd (per-session) instead of Stop (per-turn). Mote's session-end
-//     does heavy work; firing once per session is preferable.
-//   - Timeouts in milliseconds. Gemini's default is 60000ms; we set 300000ms
-//     on SessionEnd because the flush regularly takes 2-3 minutes.
+//   - SessionEnd (per-session) instead of Stop (per-turn). Gemini has no
+//     per-turn flush hook here, so reads accumulate in .access_batch.jsonl for
+//     the whole session and the single SessionEnd hook runs the full routine
+//     via `session-end --detach` (background process; the hook returns at once,
+//     so the 300000ms timeout is only headroom).
+//   - Timeouts in milliseconds. Gemini's default is 60000ms.
 func desiredGeminiHooks() []geminiHookSpec {
 	return []geminiHookSpec{
 		{event: "SessionStart", matcher: "startup|resume|clear",
@@ -1395,7 +1400,7 @@ func desiredGeminiHooks() []geminiHookSpec {
 		{event: "BeforeAgent", matcher: "",
 			name: "mote-prompt-context", command: geminiAgentKindPrefix + "mote prompt-context", timeoutMs: 30000},
 		{event: "SessionEnd", matcher: "",
-			name: "mote-session-end", command: geminiAgentKindPrefix + "mote session-end --hook", timeoutMs: 300000},
+			name: "mote-session-end", command: geminiAgentKindPrefix + "mote session-end --detach", timeoutMs: 300000},
 	}
 }
 
@@ -1426,6 +1431,8 @@ func ensureGeminiSettings(geminiDir string, dryRun bool) error {
 	if hooks == nil {
 		hooks = map[string]interface{}{}
 	}
+
+	migrateGeminiSessionEnd(hooks)
 
 	var installed []string
 	for _, spec := range desiredGeminiHooks() {
@@ -1503,6 +1510,45 @@ func ensureGeminiSettings(geminiDir string, dryRun bool) error {
 		fmt.Printf("  configured gemini context.fileName: %v\n", fileNames)
 	}
 	return nil
+}
+
+// migrateGeminiSessionEnd drops the old SessionEnd entry that ran the flush-only
+// `mote session-end --hook`; it is replaced by the detached full run.
+func migrateGeminiSessionEnd(hooks map[string]interface{}) {
+	old := geminiAgentKindPrefix + "mote session-end --hook"
+	entries, ok := hooks["SessionEnd"].([]interface{})
+	if !ok {
+		return
+	}
+	var kept []interface{}
+	for _, entry := range entries {
+		if entryRunsCommand(entry, old) {
+			continue
+		}
+		kept = append(kept, entry)
+	}
+	if len(kept) == 0 {
+		delete(hooks, "SessionEnd")
+	} else {
+		hooks["SessionEnd"] = kept
+	}
+}
+
+// entryRunsCommand reports whether a hook entry contains a command equal to cmd.
+func entryRunsCommand(entry interface{}, cmd string) bool {
+	entryMap, ok := entry.(map[string]interface{})
+	if !ok {
+		return false
+	}
+	hooksList, _ := entryMap["hooks"].([]interface{})
+	for _, h := range hooksList {
+		if hMap, ok := h.(map[string]interface{}); ok {
+			if c, _ := hMap["command"].(string); c == cmd {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // stringInArray returns true if needle (a string) appears in arr. Used for

@@ -71,6 +71,17 @@
           }
         ]
       }
+    ],
+    "SessionEnd": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "MOTE_AGENT_KIND=claude mote session-end --detach"
+          }
+        ]
+      }
     ]
   }
 }

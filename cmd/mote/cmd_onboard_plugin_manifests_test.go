@@ -138,7 +138,7 @@ func TestClaudePluginHooks_StructureMirrorsDesiredHooks(t *testing.T) {
 	if hooks == nil {
 		t.Fatal("hooks.json#hooks must be an object")
 	}
-	for _, evt := range []string{"SessionStart", "PreCompact", "UserPromptSubmit", "Stop"} {
+	for _, evt := range []string{"SessionStart", "PreCompact", "UserPromptSubmit", "Stop", "SessionEnd"} {
 		entries, _ := hooks[evt].([]interface{})
 		if len(entries) == 0 {
 			t.Errorf("hooks.json missing entries for event %q", evt)

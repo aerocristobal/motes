@@ -113,10 +113,10 @@ func runConstellationList(cmd *cobra.Command, args []string) error {
 }
 
 type constellationRecord struct {
-	Tag                string   `json:"tag"`
-	ConstellationMoteID string  `json:"constellation_mote_id"`
-	MemberMoteIDs      []string `json:"member_mote_ids"`
-	CreatedAt          string   `json:"created_at"`
+	Tag                 string   `json:"tag"`
+	ConstellationMoteID string   `json:"constellation_mote_id"`
+	MemberMoteIDs       []string `json:"member_mote_ids"`
+	CreatedAt           string   `json:"created_at"`
 }
 
 func runConstellationSynthesize(cmd *cobra.Command, args []string) error {
@@ -164,8 +164,8 @@ func runConstellationSynthesize(cmd *cobra.Command, args []string) error {
 
 	// Find eligible tags
 	type candidate struct {
-		tag      string
-		moteIDs  []string
+		tag     string
+		moteIDs []string
 	}
 	var candidates []candidate
 	for tag, ids := range tagMotes {
@@ -206,7 +206,7 @@ func runConstellationSynthesize(cmd *cobra.Command, args []string) error {
 
 		// Link hub to members via relates_to
 		for _, memberID := range c.moteIDs {
-			_ = mm.Link(hub.ID, "relates_to", memberID, im)
+			_ = mm.LinkWithMoteLocks(hub.ID, "relates_to", memberID, im)
 		}
 
 		records = append(records, constellationRecord{

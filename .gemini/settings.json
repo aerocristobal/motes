@@ -33,9 +33,9 @@
           {
             "name": "mote-session-end",
             "type": "command",
-            "command": "mote session-end --hook",
+            "command": "mote session-end --detach",
             "timeout": 300000,
-            "description": "Flush access counts, create session summary, run co-access linking"
+            "description": "Start the full session-end routine (flush, summary, co-access linking) in the background"
           }
         ]
       }
