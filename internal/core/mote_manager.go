@@ -1940,9 +1940,12 @@ func (mm *MoteManager) Delete(moteID string, im *IndexManager) error {
 	mm.removeAllEdges(moteID, im)
 
 	// Remove references to this mote from other motes' link slices
-	mm.removeReferencesFromOtherMotes(moteID)
+	refErr := mm.removeReferencesFromOtherMotes(moteID)
 
 	mm.auditLog("delete", moteID, nil)
+	if refErr != nil {
+		return fmt.Errorf("deleted %s but could not remove all references to it: %w", moteID, refErr)
+	}
 	return nil
 }
 
@@ -2029,16 +2032,21 @@ func stripReferences(m *Mote, moteID string) bool {
 // removeReferencesFromOtherMotes removes moteID from all link slices of other
 // motes. The scan runs unlocked; each mote that needs a change is re-read and
 // rewritten under its own mote lock, so a concurrent Update is not lost.
-func (mm *MoteManager) removeReferencesFromOtherMotes(moteID string) {
+// It returns the failures (one per mote still referencing moteID), joined.
+func (mm *MoteManager) removeReferencesFromOtherMotes(moteID string) error {
 	motes, err := mm.ReadAllParallel()
 	if err != nil {
-		return
+		return fmt.Errorf("scan motes: %w", err)
 	}
+	var errs []error
 	for _, m := range motes {
 		if stripReferences(m, moteID) {
-			_ = mm.removeReferencesLocked(m.ID, moteID)
+			if err := mm.removeReferencesLocked(m.ID, moteID); err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", m.ID, err))
+			}
 		}
 	}
+	return errors.Join(errs...)
 }
 
 func (mm *MoteManager) removeReferencesLocked(id, moteID string) error {

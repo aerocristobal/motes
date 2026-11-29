@@ -5,6 +5,7 @@ package core
 
 import (
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -154,5 +155,30 @@ func TestDeleteLocked_ConcurrentUpdateOfReferencingMotePreservesBoth(t *testing.
 		if indexHasEdge(t, root, a.ID, d.ID, "relates_to") {
 			t.Fatalf("iteration %d: index still has edge to deleted %s", i, d.ID)
 		}
+	}
+}
+
+// A referencing mote whose lock cannot be taken makes Delete report the
+// failure instead of claiming a clean delete. The mote is still trashed.
+func TestDeleteLocked_ReportsUnremovedReferences(t *testing.T) {
+	root, mm := setupTestMemory(t)
+	a := linkLockMote(t, mm, "a")
+	d := linkLockMote(t, mm, "d")
+	if err := mm.LinkLocked(a.ID, "relates_to", d.ID, NewIndexManager(root)); err != nil {
+		t.Fatal(err)
+	}
+	shortMoteLockTimeout(t, 100*time.Millisecond)
+	held, err := mm.LockMote(a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = held.Unlock() }()
+
+	err = NewMoteManager(root).DeleteLocked(d.ID, NewIndexManager(root))
+	if err == nil || !strings.Contains(err.Error(), a.ID) {
+		t.Fatalf("err = %v, want error naming %s", err, a.ID)
+	}
+	if _, rerr := NewMoteManager(root).Read(d.ID); rerr == nil {
+		t.Error("mote still in nodes/ after delete")
 	}
 }

@@ -171,3 +171,46 @@ func TestAppendAutoLinks_KeepsConcurrentUpdate(t *testing.T) {
 		t.Errorf("body has no auto-links: %q", got.Body)
 	}
 }
+
+// A failed locked append is returned and leaves the in-memory body untouched.
+func TestAppendAutoLinks_ErrorLeavesBodyUnchanged(t *testing.T) {
+	_, cleanup := setupIntegrationTest(t)
+	defer cleanup()
+	root := mustFindRoot()
+	mm := core.NewMoteManager(root)
+	for _, title := range []string{"JWT auth tokens", "JWT signing keys"} {
+		if _, err := mm.Create("lesson", title, core.CreateOpts{Body: "JWT token rotation and expiry for auth"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seedUnrelatedMotes(t, mm, 20)
+	m, err := mm.Create("lesson", "JWT token rotation", core.CreateOpts{
+		Body: "Rotate JWT tokens every 24h to limit exposure window",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	all, _ := mm.ReadAll()
+	want := m.Body
+	// The mote vanishes before the append (e.g. a concurrent delete).
+	if err := mm.DeleteLocked(m.ID, core.NewIndexManager(root)); err != nil {
+		t.Fatal(err)
+	}
+	if err := appendAutoLinks(mm, m, all, core.DefaultConfig()); err == nil {
+		t.Fatal("expected error appending to a deleted mote")
+	}
+	if m.Body != want {
+		t.Errorf("body mutated despite failed append: %q", m.Body)
+	}
+}
+
+// If the post-create update fails, the error says the fields were not applied.
+func TestApplyPostCreate_FailureReturnsError(t *testing.T) {
+	_, cleanup := setupIntegrationTest(t)
+	defer cleanup()
+	mm := core.NewMoteManager(mustFindRoot())
+	err := applyPostCreate(mm, "no-such-mote", core.UpdateOpts{Status: core.StringPtr("completed")})
+	if err == nil || !strings.Contains(err.Error(), "none were applied") {
+		t.Fatalf("err = %v, want post-create failure", err)
+	}
+}
