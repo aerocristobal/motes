@@ -16,9 +16,9 @@ adds Gemini-CLI-specific tooling notes only.
 - The repo ships a working `.gemini/settings.json` at the root with three hooks:
   - `SessionStart` (matchers `startup|resume|clear`) → `mote prime --hook --mode=startup`
   - `BeforeAgent` → `mote prompt-context` (Gemini's analog of Claude's `UserPromptSubmit`)
-  - `SessionEnd` → `mote session-end --hook` with explicit **300000ms timeout**
+  - `SessionEnd` → `mote session-end --detach` (starts the full routine in a background process; log: `.memory/.session_end.log`) with explicit **300000ms timeout**
 - `mote onboard --gemini` installs the same three hooks at `~/.gemini/settings.json`. Auto-detected when `~/.gemini/` exists.
-- **Timeouts are in milliseconds.** Gemini's default is 60000ms (60s); `mote session-end --hook` now only flushes pending access reads and is fast; the 300000ms timeout is retained as generous headroom.
+- **Timeouts are in milliseconds.** Gemini's default is 60000ms (60s); `mote session-end --detach` returns immediately after starting the full routine in the background; the 300000ms timeout is retained as headroom.
 - See [`docs/example-gemini-config.md`](docs/example-gemini-config.md) for the full reference.
 - Manage with `/hooks panel`, `/hooks enable-all`, `/hooks disable <name>`.
 

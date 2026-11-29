@@ -61,7 +61,7 @@ The motes repo includes [`.codex/hooks.json`](.codex/hooks.json) at the root. Wh
 |-------|---------|---------|--------------|
 | `SessionStart` | `startup\|resume\|clear` | `mote prime --hook --mode=startup` | Loads scored mote context into the prompt |
 | `UserPromptSubmit` | (any) | `mote prompt-context` | Injects per-prompt context (active task, relevant motes) |
-| `Stop` | (any) | `mote session-end --hook` | Flushes pending access counts and replies `{}`. Fast; nothing else runs. For the full routine (summary mote, co-access linking, ingest), run `mote session-end` explicitly |
+| `Stop` | (any) | `mote session-end --hook` | Flushes pending access counts and replies `{}`. Fast; nothing else runs. Each flush is also recorded in `.memory/.session_ledger.jsonl`. Codex has no SessionEnd event, so run `mote session-end` explicitly to process the session (summary mote, co-access linking, ingest) |
 
 `Stop` fires at the end of every turn, so the hook only flushes pending access reads (typically well under 50 ms) and leaves `.memory/.session`, the graph, and mote bodies alone. Outside a motes project it exits 0 silently.
 
@@ -209,7 +209,7 @@ The `.codex/hooks.json` checked into this repo only loads when you grant project
 | Skill not appearing in `/skills` list | Wrong path | Skills must be at `.agents/skills/<name>/SKILL.md` (note: `.agents`, not `.codex`) |
 | Skill cut off in initial list | 2% / 8 KB context budget exceeded | Codex shortens descriptions first; if you have many skills, some are omitted |
 | `AGENTS.md` truncated | Combined size exceeds `project_doc_max_bytes` (32 KiB default) | Raise the limit or split nested `AGENTS.md` files across directories |
-| `Stop` hook seems slow | A stale `.batch.lock` is held by another process, or a very large pending `.access_batch.jsonl` | The hook only flushes access reads; check for a stuck `mote` process. The heavy routine runs only on explicit `mote session-end` |
+| `Stop` hook seems slow | A stale `.batch.lock` is held by another process, or a very large pending `.access_batch.jsonl` | The hook only flushes access reads; check for a stuck `mote` process. The heavy routine runs only on explicit `mote session-end`, which processes the whole session from the ledger |
 | `additionalContext` not showing up | Wrong JSON shape | Must be `{"hookSpecificOutput": {"hookEventName": "...", "additionalContext": "..."}}` — see Codex hooks docs |
 
 ---
