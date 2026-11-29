@@ -21,6 +21,7 @@ Developer reference for architecture, storage, and design decisions. For usage i
 
 - **All file writes use write-to-temp-then-rename** for POSIX atomicity
 - **Access count updates are batched** in `.access_batch.jsonl`, flushed at session end — never rewrite mote files on read
+- **Only genuine reads count as accesses.** Each batch entry is classified by `AccessBatchEntry.CountsAsAccess()`: entries with `Primed: true` (written by `mote prime`) and `Action: "read_execution"` (written by `mote show --execution-only`) are recorded but ignored on flush, so priming never reinforces itself. Legacy entries (no `Action`) count as full reads. A mote with only non-counting entries is left untouched (no `AccessCount`/`LastAccessed` change, no snapshot, no file write). `mote session-end` likewise excludes them when collecting session motes, while prime hit-rate stats still read the primed entries. Existing `AccessCount` values are not migrated.
 - **Edge index is a cache, not source of truth** — derived from mote frontmatter, self-healing via `mote index rebuild`
 - **ID format:** `<scope>-<typechar><base36-timestamp><random-suffix>` (collision-resistant)
 - **Mote types:** task, decision, lesson, context, question, constellation, anchor, explore

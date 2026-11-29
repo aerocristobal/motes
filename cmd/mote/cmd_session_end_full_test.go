@@ -100,7 +100,7 @@ func TestSessionEnd_PrimeHitRateNudgeAndSummaries(t *testing.T) {
 	out := runExplicitSessionEnd(t)
 
 	for _, want := range []string{
-		"Flushed 5 access updates to 3 motes.",
+		"Flushed 2 access updates to 2 motes.",
 		"Prime hit rate: 2/3 (67%)",
 		"3 completed tasks not yet crystallized",
 		"Crystallization candidates:",
