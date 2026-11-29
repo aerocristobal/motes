@@ -720,11 +720,17 @@ func runDoctorChecks(mm *core.MoteManager, im *core.IndexManager, idx *core.Edge
 			}
 			if prefix := extractMotePrefix(id); prefix != "" && !knownPrefixes[prefix] {
 				// Skip if the frontmatter path already reported this link.
-				if !crossRefSeen[e.Source+"|"+id] {
-					crossRefSeen[e.Source+"|"+id] = true
+				// id is the unresolved endpoint; report from the other (local)
+				// endpoint so inverse edges dedupe against the real link.
+				local := e.Source
+				if id == e.Source {
+					local = e.Target
+				}
+				if !crossRefSeen[local+"|"+id] {
+					crossRefSeen[local+"|"+id] = true
 					issues = append(issues, doctorIssue{
 						Category: "cross_project_ref",
-						MoteID:   e.Source,
+						MoteID:   local,
 						Detail:   fmt.Sprintf("%s target %s is in another project (run --cross-project to validate)", e.EdgeType, id),
 					})
 				}
