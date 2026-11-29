@@ -110,8 +110,8 @@ func mergeAgreedVisions(group []Vision, totalRuns int) Vision {
 		}
 	}
 
-	// Annotate rationale with agreement count
-	merged.Rationale = fmt.Sprintf("[%d/%d runs agreed] %s", len(group), totalRuns, longestRationale)
+	merged.Rationale = longestRationale
+	merged.AgreementRuns = totalRuns
 
 	// Rebuild sorted mote lists
 	merged.SourceMotes = sortedKeys(sourceSet)

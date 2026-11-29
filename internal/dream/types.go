@@ -18,6 +18,7 @@ type Vision struct {
 	Tags               []string `json:"tags,omitempty"`
 	Confidence         float64  `json:"confidence,omitempty"`           // 0.0-1.0, deterministic
 	Agreement          float64  `json:"agreement,omitempty"`            // 0.0-1.0, fraction of runs that agreed (legacy voting mode)
+	AgreementRuns      int      `json:"agreement_runs,omitempty"`       // total runs that voted; with Agreement gives the n/m count
 	LensSource         string   `json:"lens_source,omitempty"`          // lens that produced this vision (lens mode only)
 	CrossLensAgreement []string `json:"cross_lens_agreement,omitempty"` // other lenses that independently flagged the same vision key
 }
@@ -149,6 +150,9 @@ type Batch struct {
 	PrimaryCluster string // tag cluster name (clustered only)
 	MoteIDs        []string
 	Tasks          []string
+	// CompressionIDs lists the batch motes that are compression candidates;
+	// their bodies are shown to the model far beyond the usual word cap.
+	CompressionIDs []string
 }
 
 // RunLogEntry records a single dream execution in the log.

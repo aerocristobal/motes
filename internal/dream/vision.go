@@ -5,6 +5,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -194,12 +195,21 @@ func (vr *VisionReviewer) Review() (*ReviewResult, error) {
 	return result, nil
 }
 
+// agreementLabel renders "n/m runs agreed" from the numeric agreement fields.
+func agreementLabel(v Vision) string {
+	n := int(math.Round(v.Agreement * float64(v.AgreementRuns)))
+	return fmt.Sprintf("%d/%d runs agreed", n, v.AgreementRuns)
+}
+
 func (vr *VisionReviewer) display(v Vision) {
 	fmt.Printf("  Type:     %s\n", v.Type)
 	fmt.Printf("  Action:   %s\n", v.Action)
 	fmt.Printf("  Severity: %s\n", v.Severity)
 	if v.Confidence > 0 {
 		fmt.Printf("  Confidence: %.0f%%\n", v.Confidence*100)
+	}
+	if v.AgreementRuns > 0 {
+		fmt.Printf("  Agreement: %s\n", agreementLabel(v))
 	}
 	if v.LensSource != "" {
 		if len(v.CrossLensAgreement) >= 2 {

@@ -95,27 +95,40 @@ type batchPromptData struct {
 // Longer bodies are truncated to reduce token consumption.
 const maxBodyWords = 200
 
-// truncateBody limits a mote body to maxBodyWords, appending a note if truncated.
-func truncateBody(body string) string {
+// maxCompressionBodyWords is the word limit for compression candidates, whose
+// compressed replacement must be written from the whole body.
+const maxCompressionBodyWords = 3000
+
+// truncateBody limits a mote body to limit words, appending a note if truncated.
+func truncateBody(body string, limit int) string {
 	words := strings.Fields(body)
-	if len(words) <= maxBodyWords {
+	if len(words) <= limit {
 		return body
 	}
-	return strings.Join(words[:maxBodyWords], " ") + fmt.Sprintf("\n[...truncated, %d more words]", len(words)-maxBodyWords)
+	return strings.Join(words[:limit], " ") + fmt.Sprintf("\n[...truncated, %d more words]", len(words)-limit)
 }
 
 // BuildBatchPrompt generates the prompt for a single batch.
 // lens is the cognitive lens to apply; empty string uses the legacy all-in-one prompt.
 func (pb *PromptBuilder) BuildBatchPrompt(batch Batch, ll *LucidLog, lens string) string {
+	compression := make(map[string]bool, len(batch.CompressionIDs))
+	for _, id := range batch.CompressionIDs {
+		compression[id] = true
+	}
 	var motes []*core.Mote
 	for _, id := range batch.MoteIDs {
 		m, err := pb.reader(id)
 		if err != nil {
 			continue
 		}
-		// Truncate long bodies to reduce token consumption
-		m.Body = truncateBody(m.Body)
-		motes = append(motes, m)
+		// Truncate a copy: the reader's mote is shared across lens goroutines.
+		limit := maxBodyWords
+		if compression[id] {
+			limit = maxCompressionBodyWords
+		}
+		c := *m
+		c.Body = truncateBody(m.Body, limit)
+		motes = append(motes, &c)
 	}
 
 	// Omit lucid log from batch prompts — batches run in parallel so cross-batch
