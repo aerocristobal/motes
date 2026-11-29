@@ -3,6 +3,7 @@
 **Derived from:** full-repo analysis (v0.4.47, 2026-06-11) against the problem statement and product overview in [docs/prd.md](prd.md).
 **Format:** BDD epics ("In order to / As a / I want") with titled stories and brief acceptance criteria, per the team's BDD conventions.
 **Workflow note:** this document is a recommendations backlog, not a task tracker. When an epic is picked up, plan it into motes via `/mote-plan`; do not track execution status here.
+**Remediation stories:** detailed BDD + TDD stories for the verified v0.4.47 correctness findings live in [docs/backlog/](backlog/README.md).
 
 ## Priority Legend
 
