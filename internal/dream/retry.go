@@ -65,7 +65,14 @@ func (rp *RetryPolicy) backoff(attempt int) time.Duration {
 var transientStatusRe = regexp.MustCompile(`\b(429|500|502|503)\b`)
 
 // transientWords are substrings in error messages that indicate retryable failures.
-var transientWords = []string{"rate limit", "timeout"}
+var transientWords = []string{"rate limit", "rate_limit", "timeout"}
+
+// clientErrorRe matches permanent HTTP client-error statuses as standalone tokens.
+var clientErrorRe = regexp.MustCompile(`\b(400|401|403|404)\b`)
+
+// rateLimitMarkers are definitive rate-limit signals that keep an error
+// transient even when a client-error status is also present.
+var rateLimitMarkers = []string{"429", "rate limit", "rate_limit"}
 
 // permanentIndicators are substrings that are definitive permanent verdicts.
 // Includes Gemini safety/recitation blocks — retrying won't change the verdict.
@@ -76,14 +83,24 @@ var permanentIndicators = []string{"gemini response blocked"}
 // Ordering: a definitive permanent verdict ("gemini response blocked") wins
 // first, since its message can embed arbitrary text; then transient signals
 // (standalone 429/500/502/503, "rate limit", "timeout") are checked; anything
-// else, including permanent status codes (400/401/403/404) and unknown
-// errors, is permanent and not retried.
+// else is permanent and not retried. A standalone 400/401/403/404 is
+// permanent unless the message also carries a definitive rate-limit marker
+// (429, "rate limit", "rate_limit"), so "400: invalid value for timeout" is
+// not retried.
 func IsTransientError(err error) bool {
 	msg := strings.ToLower(err.Error())
 	for _, ind := range permanentIndicators {
 		if strings.Contains(msg, ind) {
 			return false
 		}
+	}
+	if clientErrorRe.MatchString(msg) {
+		for _, m := range rateLimitMarkers {
+			if strings.Contains(msg, m) {
+				return true
+			}
+		}
+		return false
 	}
 	if transientStatusRe.MatchString(msg) {
 		return true
