@@ -322,7 +322,10 @@ func runInstructionDocsCheck(root string, cfg core.InstructionDocsConfig, fix, v
 		fmt.Fprintln(os.Stderr, leaf.Error())
 		var drift *doctor.DriftError
 		var missing *doctor.MissingSectionError
+		var unsafePath *doctor.UnsafePathError
 		switch {
+		case errors.As(leaf, &unsafePath):
+			issues = append(issues, doctorIssue{Category: "unsafe_path", MoteID: "-", Detail: unsafePath.Error()})
 		case errors.As(leaf, &drift):
 			issues = append(issues, doctorIssue{
 				Category: "instruction_doc_drift",

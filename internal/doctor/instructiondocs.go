@@ -69,8 +69,10 @@ func CheckInstructionDocs(root string, cfg core.InstructionDocsConfig) ([]string
 		return nil, ErrSkipped
 	}
 
-	auth := authoritativeFile(cfg)
-	peerList := peerFiles(cfg)
+	auth, peerList, unsafe := resolveInstructionPaths(root, cfg)
+	if auth == "" {
+		return nil, joinFindings(unsafe)
+	}
 	bodies, err := readBodies(root, peerList)
 	if err != nil {
 		return nil, err
@@ -151,13 +153,18 @@ func CheckInstructionDocs(root string, cfg core.InstructionDocsConfig) ([]string
 		}
 	}
 
+	findings = append(findings, unsafe...)
+	return verbose, joinFindings(findings)
+}
+
+func joinFindings(findings []error) error {
 	switch len(findings) {
 	case 0:
-		return verbose, nil
+		return nil
 	case 1:
-		return verbose, findings[0]
+		return findings[0]
 	default:
-		return verbose, errors.Join(findings...)
+		return errors.Join(findings...)
 	}
 }
 
@@ -171,8 +178,11 @@ func FixInstructionDocs(root string, cfg core.InstructionDocsConfig) ([]string, 
 		return nil, ErrSkipped
 	}
 
-	auth := authoritativeFile(cfg)
-	peerList := peerFiles(cfg)
+	auth, peerList, unsafe := resolveInstructionPaths(root, cfg)
+	if auth == "" {
+		// Reported by CheckInstructionDocs as unsafe_path; nothing to repair.
+		return []string{unsafe[0].Error() + " — skipped"}, nil
+	}
 	bodies, err := readBodies(root, peerList)
 	if err != nil {
 		return nil, err
@@ -196,6 +206,9 @@ func FixInstructionDocs(root string, cfg core.InstructionDocsConfig) ([]string, 
 	}
 
 	var verbose []string
+	for _, u := range unsafe {
+		verbose = append(verbose, u.Error()+" — skipped")
+	}
 
 	for _, heading := range cfg.SharedSections {
 		authSection, authOK := extractSection(bodies[auth], heading)
@@ -267,7 +280,11 @@ func FixInstructionDocs(root string, cfg core.InstructionDocsConfig) ([]string, 
 		if bytes.Equal(original, updated) {
 			continue
 		}
-		path := filepath.Join(root, f)
+		path, perr := safeProjectPath(root, f)
+		if perr != nil {
+			verbose = append(verbose, fmt.Sprintf("%s: refused write: %v", f, perr))
+			continue
+		}
 		if err := core.AtomicWrite(path, updated, 0o644); err != nil {
 			return verbose, fmt.Errorf("write %s: %w", f, err)
 		}
@@ -277,6 +294,71 @@ func FixInstructionDocs(root string, cfg core.InstructionDocsConfig) ([]string, 
 }
 
 // --- internal helpers ---
+
+// UnsafePathError reports a configured instruction-doc path that is absolute
+// or resolves outside the project root. Such paths are never read or written.
+type UnsafePathError struct {
+	Path   string
+	Reason string
+}
+
+func (e *UnsafePathError) Error() string {
+	return fmt.Sprintf("unsafe instruction-doc path %q: %s", e.Path, e.Reason)
+}
+
+// safeProjectPath joins rel onto root and returns the result only when rel is
+// a project-local path whose real (symlink-resolved) location is inside the
+// real root. For a not-yet-existing file the nearest existing ancestor is
+// resolved instead.
+func safeProjectPath(root, rel string) (string, error) {
+	if filepath.IsAbs(rel) {
+		return "", &UnsafePathError{rel, "absolute paths are not allowed"}
+	}
+	if !filepath.IsLocal(rel) {
+		return "", &UnsafePathError{rel, "path escapes the project root"}
+	}
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", &UnsafePathError{rel, "cannot resolve project root: " + err.Error()}
+	}
+	full := filepath.Join(root, rel)
+	for p := full; ; p = filepath.Dir(p) {
+		if _, lerr := os.Lstat(p); lerr == nil {
+			real, rerr := filepath.EvalSymlinks(p)
+			if rerr != nil {
+				return "", &UnsafePathError{rel, "cannot resolve symlinks: " + rerr.Error()}
+			}
+			r, rerr := filepath.Rel(realRoot, real)
+			if rerr != nil || !filepath.IsLocal(r) && r != "." {
+				return "", &UnsafePathError{rel, "resolves outside the project root"}
+			}
+			return full, nil
+		} else if !os.IsNotExist(lerr) {
+			return "", &UnsafePathError{rel, "cannot stat path: " + lerr.Error()}
+		}
+		if filepath.Dir(p) == p {
+			return "", &UnsafePathError{rel, "no existing ancestor"}
+		}
+	}
+}
+
+// resolveInstructionPaths returns the authoritative file and the peers that
+// pass safeProjectPath, plus an UnsafePathError per rejected entry. auth is ""
+// when the authoritative path itself is unsafe.
+func resolveInstructionPaths(root string, cfg core.InstructionDocsConfig) (auth string, peers []string, unsafe []error) {
+	auth = authoritativeFile(cfg)
+	if _, err := safeProjectPath(root, auth); err != nil {
+		return "", nil, []error{err}
+	}
+	for _, f := range peerFiles(cfg) {
+		if _, err := safeProjectPath(root, f); err != nil {
+			unsafe = append(unsafe, err)
+			continue
+		}
+		peers = append(peers, f)
+	}
+	return auth, peers, unsafe
+}
 
 func authoritativeFile(cfg core.InstructionDocsConfig) string {
 	if cfg.AuthoritativeFile != "" {
@@ -295,7 +377,10 @@ func peerFiles(cfg core.InstructionDocsConfig) []string {
 func readBodies(root string, peers []string) (map[string][]byte, error) {
 	out := make(map[string][]byte, len(peers))
 	for _, f := range peers {
-		path := filepath.Join(root, f)
+		path, perr := safeProjectPath(root, f)
+		if perr != nil {
+			return nil, perr
+		}
 		b, err := os.ReadFile(path)
 		if err != nil {
 			if os.IsNotExist(err) {
