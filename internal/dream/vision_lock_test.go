@@ -4,6 +4,7 @@
 package dream
 
 import (
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -123,5 +124,34 @@ func TestApplyVision_TagAndCompressionConcurrentWithUpdate(t *testing.T) {
 		if got.Status != "completed" || got.Body != "short" || len(got.Tags) != 1 || got.Tags[0] != "x" {
 			t.Fatalf("iteration %d: status=%q body=%q tags=%v", i, got.Status, got.Body, got.Tags)
 		}
+	}
+}
+
+// motes-Tdn7zxfgfwrqyknr5: visions are content-scanned like every other write.
+// A compression body carrying credential material is rejected and the mote is
+// left untouched; there is deliberately no Force path for LLM output.
+func TestApplyVision_CompressionWithSecretIsRejected(t *testing.T) {
+	root, mm, im := setupTestMotes(t)
+	a, _ := mm.Create("decision", "Choice A", core.CreateOpts{Body: "original body"})
+	secret := "Compressed: deploy with key AKIA" + "ABCDEFGHIJKLMNOP"
+	v := Vision{Type: "compression", SourceMotes: []string{a.ID}, Rationale: secret}
+
+	err := ApplyVision(v, core.NewMoteManager(root), im, root, nil)
+	if err == nil || !strings.Contains(err.Error(), "blocked content") {
+		t.Fatalf("err = %v, want blocked-content rejection", err)
+	}
+	got, _ := core.NewMoteManager(root).Read(a.ID)
+	if got.Body != "original body" {
+		t.Errorf("body changed despite rejection: %q", got.Body)
+	}
+
+	// An ordinary compressed body still applies.
+	v.Rationale = "short summary"
+	if err := ApplyVision(v, core.NewMoteManager(root), im, root, nil); err != nil {
+		t.Fatalf("clean compression: %v", err)
+	}
+	got, _ = core.NewMoteManager(root).Read(a.ID)
+	if got.Body != "short summary" {
+		t.Errorf("body = %q, want short summary", got.Body)
 	}
 }
