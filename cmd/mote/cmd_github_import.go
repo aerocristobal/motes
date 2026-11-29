@@ -87,9 +87,7 @@ func runGithubImport(cmd *cobra.Command, args []string) error {
 	created, skipped, errCount := importGithubIssues(mm, im, repo, issues, existingSourceIssues)
 
 	// Rebuild indices
-	allMotes, _ := mm.ReadAllParallel()
-	if allMotes != nil {
-		im.Rebuild(allMotes)
+	if allMotes, _ := mm.RebuildIndexLocked(im); allMotes != nil {
 		if withGlobal, err := readAllWithGlobal(mm); err == nil {
 			_ = rebuildMoteBM25(root, withGlobal)
 		}
@@ -173,7 +171,7 @@ func importGithubIssues(mm *core.MoteManager, im *core.IndexManager, repo string
 
 			// Chain: this phase depends_on previous phase
 			if prevID != "" {
-				if err := mm.Link(m.ID, "depends_on", prevID, im); err != nil {
+				if err := mm.LinkLocked(m.ID, "depends_on", prevID, im); err != nil {
 					fmt.Fprintf(os.Stderr, "  warning: link phases: %v\n", err)
 				}
 			}

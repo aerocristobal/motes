@@ -86,17 +86,14 @@ func runPlan(cmd *cobra.Command, args []string) error {
 	// Chain with depends_on if sequential
 	if planSequential && len(created) > 1 {
 		for i := 1; i < len(created); i++ {
-			if err := mm.Link(created[i].ID, "depends_on", created[i-1].ID, im); err != nil {
+			if err := mm.LinkLocked(created[i].ID, "depends_on", created[i-1].ID, im); err != nil {
 				return fmt.Errorf("link %s -> %s: %w", created[i].ID, created[i-1].ID, err)
 			}
 		}
 	}
 
 	// Rebuild index
-	allMotes, _ := mm.ReadAllParallel()
-	if allMotes != nil {
-		im.Rebuild(allMotes)
-	}
+	_, _ = mm.RebuildIndexLocked(im)
 
 	fmt.Printf("Created %d children under %s:\n", len(created), parentID)
 	for _, m := range created {

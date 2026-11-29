@@ -294,6 +294,8 @@ func buildEdges(motes []*Mote) *EdgeIndex {
 }
 
 // Rebuild reconstructs the index from mote frontmatter link fields and persists to disk.
+// The caller MUST hold the ops lock across both the read of motes and this call
+// (see MoteManager.RebuildIndexLocked), or a concurrent link append is lost.
 func (im *IndexManager) Rebuild(motes []*Mote) error {
 	idx := buildEdges(motes)
 	im.buildDerived(idx)
@@ -318,6 +320,7 @@ func appendEdges(edges []Edge, source, edgeType string, targets []string) []Edge
 }
 
 // AddEdge adds an edge to the index, skipping duplicates.
+// The caller MUST hold the ops lock (index writes are serialised by it).
 func (im *IndexManager) AddEdge(edge Edge) error {
 	if im.index == nil {
 		if _, err := im.Load(); err != nil {
@@ -338,6 +341,7 @@ func (im *IndexManager) AddEdge(edge Edge) error {
 }
 
 // RemoveEdge removes a specific edge from the index.
+// The caller MUST hold the ops lock (index writes are serialised by it).
 func (im *IndexManager) RemoveEdge(source, target, edgeType string) error {
 	if im.index == nil {
 		if _, err := im.Load(); err != nil {
@@ -414,6 +418,8 @@ func (im *IndexManager) writeIndex() error {
 }
 
 // Compact rewrites the index file without tombstones and updates tag_stats.
+// The caller MUST hold the ops lock and load the index under it; a stale
+// in-memory index would overwrite appends made since it was loaded.
 func (im *IndexManager) Compact() error {
 	if im.index == nil {
 		if _, err := im.Load(); err != nil {

@@ -424,8 +424,7 @@ func runCommonSetup(cwd, root string, mm *core.MoteManager, im *core.IndexManage
 	}
 
 	// Rebuild index
-	motes, _ := mm.ReadAllParallel()
-	im.Rebuild(motes)
+	_, _ = mm.RebuildIndexLocked(im)
 
 	// Update CLAUDE.md
 	modified, err := ensureClaudeMD(cwd)
@@ -813,8 +812,7 @@ func runOnboardGlobal() error {
 	}
 
 	// --- Rebuild index ---
-	motes, _ := mm.ReadAllParallel()
-	im.Rebuild(motes)
+	_, _ = mm.RebuildIndexLocked(im)
 
 	// --- Migrate settings.json hooks ---
 	migrated, err := migrateClaudeSettings(claudeDir, false)

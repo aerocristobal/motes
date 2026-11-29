@@ -136,9 +136,7 @@ func runMigrateGlobal(cmd *cobra.Command, args []string) error {
 	}
 
 	// Rebuild local index
-	remaining, _ := mm.ReadAllParallel()
-	im := core.NewIndexManager(root)
-	im.Rebuild(remaining)
+	_, _ = mm.RebuildIndexLocked(core.NewIndexManager(root))
 
 	fmt.Printf("Migrated %d knowledge motes to global storage.\n", migrated)
 	return nil
