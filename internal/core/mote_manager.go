@@ -1321,6 +1321,21 @@ func (mm *MoteManager) ReadGlobalMotes() []*Mote {
 	return motes
 }
 
+// GlobalMoteFileExists reports whether a global mote file exists for id,
+// including deprecated, archived and context motes that ReadGlobalMotes
+// filters out. Non-global IDs report false.
+func (mm *MoteManager) GlobalMoteFileExists(id string) bool {
+	if !strings.HasPrefix(id, "global-") {
+		return false
+	}
+	path, err := mm.moteFilePath(id)
+	if err != nil {
+		return false
+	}
+	_, err = os.Stat(path)
+	return err == nil
+}
+
 // ReadAllWithGlobal reads project-local motes and merges with global motes,
 // deduplicating by ID (local takes precedence).
 func (mm *MoteManager) ReadAllWithGlobal() ([]*Mote, error) {

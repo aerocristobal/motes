@@ -110,6 +110,9 @@ var doctorSeverityByCategory = map[string]string{
 	"deprecated_dep":    severityAdvisory,
 	"test_mote":         severityAdvisory,
 	"cross_project_ref": severityAdvisory,
+	// A link to a global mote that exists but is deprecated, archived or a
+	// context mote (hidden from the loaded set by the global intake filter).
+	"retired_global_link": severityAdvisory,
 	// Failure reports from the --fix / hook-classification paths: a repair
 	// or check that could not run is an error, not a note.
 	"git_hook_fix":        severityError,
@@ -561,7 +564,15 @@ func runDoctorChecks(mm *core.MoteManager, im *core.IndexManager, idx *core.Edge
 			for _, target := range targets {
 				if _, ok := moteMap[target]; !ok {
 					prefix := extractMotePrefix(target)
-					if prefix != "" && !knownPrefixes[prefix] {
+					if mm.GlobalMoteFileExists(target) {
+						// Present in the global store but filtered out of the
+						// loaded set (deprecated/archived/context): not broken.
+						issues = append(issues, doctorIssue{
+							Category: "retired_global_link",
+							MoteID:   m.ID,
+							Detail:   fmt.Sprintf("%s target %s is a retired global mote (deprecated, archived or context)", linkType, target),
+						})
+					} else if prefix != "" && !knownPrefixes[prefix] {
 						// Target belongs to a project not loaded in this context.
 						// Report as advisory rather than an integrity error.
 						crossRefSeen[m.ID+"|"+target] = true
@@ -715,7 +726,7 @@ func runDoctorChecks(mm *core.MoteManager, im *core.IndexManager, idx *core.Edge
 			if _, ok := moteMap[id]; ok {
 				continue
 			}
-			if inGlobal(id) {
+			if inGlobal(id) || mm.GlobalMoteFileExists(id) {
 				continue
 			}
 			if prefix := extractMotePrefix(id); prefix != "" && !knownPrefixes[prefix] {
