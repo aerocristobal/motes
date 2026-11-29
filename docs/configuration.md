@@ -320,6 +320,10 @@ Controls the BM25-based reference knowledge search engine.
 | `crystallization.min_sessions` | `3` | Minimum distinct sessions |
 | `crystallization.staleness_threshold_days` | `180` | Days before flagging unused corpora |
 
+### doctor.instruction_docs
+
+`authoritative_file` and every entry of `compare_peers` must be **project-relative paths inside the project** (for example `CLAUDE.md` or `docs/AGENTS.md`). Absolute paths and paths that climb out of the project with `..` are refused, and so is any path whose symlinks resolve to a location outside the project. `mote doctor` reports each refused path as an `unsafe_path` finding, and the file is never read or written, including by `mote doctor --fix`. Other peers still compare normally.
+
 ## BM25 score scale and release note
 
 Keyword scoring now uses standard BM25 on raw term counts, with length normalisation applied exactly once. Previously the stored term frequency was already divided by document length and BM25 normalised again, so a normal-length memory scored about 100x lower than a short one (measured at N=551 with one rare term: 20 tokens 1.05, 200 tokens 0.027, 600 tokens 0.003; now 7.5, 3.6 and 1.7). Detailed memories now rank on equal terms with short ones, and golden-set search quality improved.
