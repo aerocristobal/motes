@@ -204,6 +204,18 @@ func (bc *BatchConstructor) Build(candidates *ScanResult) []Batch {
 		batches = batches[:maxBatches]
 	}
 
+	compression := make(map[string]bool, len(candidates.CompressionCandidates))
+	for _, id := range candidates.CompressionCandidates {
+		compression[id] = true
+	}
+	for i := range batches {
+		for _, id := range batches[i].MoteIDs {
+			if compression[id] {
+				batches[i].CompressionIDs = append(batches[i].CompressionIDs, id)
+			}
+		}
+	}
+
 	return batches
 }
 
