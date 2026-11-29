@@ -89,7 +89,7 @@ func TestBuildReconciliationPrompt(t *testing.T) {
 	reader := func(id string) (*core.Mote, error) { return nil, fmt.Errorf("unused") }
 	pb := NewPromptBuilder(reader)
 
-	result := pb.BuildReconciliationPrompt(ll)
+	result := pb.BuildReconciliationPrompt(ll, nil)
 	if !strings.Contains(result, "reconciliation") {
 		t.Error("expected reconciliation instruction in prompt")
 	}

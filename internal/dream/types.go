@@ -8,17 +8,17 @@ import (
 
 // Vision represents a single insight or recommendation from a dream cycle batch.
 type Vision struct {
-	Type        string   `json:"type"`         // link_suggestion, contradiction, tag_refinement, staleness, compression, signal
-	Action      string   `json:"action"`       // add_link, remove, split_tag, deprecate, compress, add_signal
-	SourceMotes []string `json:"source_motes"` // mote IDs involved
-	TargetMotes []string `json:"target_motes,omitempty"`
-	LinkType    string   `json:"link_type,omitempty"`
-	Rationale   string   `json:"rationale"`
-	Severity    string   `json:"severity"` // low, medium, high
-	Tags        []string `json:"tags,omitempty"`
-	Confidence         float64  `json:"confidence,omitempty"`          // 0.0-1.0, deterministic
-	Agreement          float64  `json:"agreement,omitempty"`           // 0.0-1.0, fraction of runs that agreed (legacy voting mode)
-	LensSource         string   `json:"lens_source,omitempty"`         // lens that produced this vision (lens mode only)
+	Type               string   `json:"type"`         // link_suggestion, contradiction, tag_refinement, staleness, compression, signal
+	Action             string   `json:"action"`       // add_link, remove, split_tag, deprecate, compress, add_signal
+	SourceMotes        []string `json:"source_motes"` // mote IDs involved
+	TargetMotes        []string `json:"target_motes,omitempty"`
+	LinkType           string   `json:"link_type,omitempty"`
+	Rationale          string   `json:"rationale"`
+	Severity           string   `json:"severity"` // low, medium, high
+	Tags               []string `json:"tags,omitempty"`
+	Confidence         float64  `json:"confidence,omitempty"`           // 0.0-1.0, deterministic
+	Agreement          float64  `json:"agreement,omitempty"`            // 0.0-1.0, fraction of runs that agreed (legacy voting mode)
+	LensSource         string   `json:"lens_source,omitempty"`          // lens that produced this vision (lens mode only)
 	CrossLensAgreement []string `json:"cross_lens_agreement,omitempty"` // other lenses that independently flagged the same vision key
 }
 
@@ -30,8 +30,9 @@ type DreamResult struct {
 	InputTokens   int            `json:"input_tokens,omitempty"`
 	OutputTokens  int            `json:"output_tokens,omitempty"`
 	EstimatedCost float64        `json:"estimated_cost,omitempty"`
-	BatchVisions  int            `json:"batch_visions,omitempty"` // Visions before reconciliation
+	BatchVisions  int            `json:"batch_visions,omitempty"`  // Visions before reconciliation
 	LensBreakdown map[string]int `json:"lens_breakdown,omitempty"` // per-lens vision counts (lens mode only)
+	ReconFailed   bool           `json:"recon_failed,omitempty"`   // reconciliation errored; drafts were used instead
 }
 
 // MotePair identifies two motes for link/contradiction analysis.
@@ -106,21 +107,21 @@ type DecayRiskCandidate struct {
 
 // ScanResult holds all dream pre-scan findings.
 type ScanResult struct {
-	LinkCandidates            []MotePair
-	ContentLinkCandidates     []MotePair
-	ContradictionCandidates   []MotePair
-	OverloadedTags            []TagOverload
-	StaleMotes                []string
-	ConstellationEvolution    []ConstellationEvolution
-	CompressionCandidates     []string
-	UncrystallizedIssues      []string
-	StrataCrystallization     []StrataCrystallizationCandidate
-	SignalCandidates          []SignalCandidate
-	MergeCandidates           []MergeCluster
-	SummarizationCandidates   []SummarizationCluster
-	ActionCandidates          []ActionCandidate
-	DominantMotes             []DominantMoteCandidate
-	DecayRiskMotes            []DecayRiskCandidate
+	LinkCandidates          []MotePair
+	ContentLinkCandidates   []MotePair
+	ContradictionCandidates []MotePair
+	OverloadedTags          []TagOverload
+	StaleMotes              []string
+	ConstellationEvolution  []ConstellationEvolution
+	CompressionCandidates   []string
+	UncrystallizedIssues    []string
+	StrataCrystallization   []StrataCrystallizationCandidate
+	SignalCandidates        []SignalCandidate
+	MergeCandidates         []MergeCluster
+	SummarizationCandidates []SummarizationCluster
+	ActionCandidates        []ActionCandidate
+	DominantMotes           []DominantMoteCandidate
+	DecayRiskMotes          []DecayRiskCandidate
 }
 
 // HasWork returns true if any scan category found candidates.
@@ -144,8 +145,8 @@ func (sr *ScanResult) HasWork() bool {
 
 // Batch groups motes for a single Claude invocation.
 type Batch struct {
-	Phase          string   // "clustered" | "interleaved"
-	PrimaryCluster string   // tag cluster name (clustered only)
+	Phase          string // "clustered" | "interleaved"
+	PrimaryCluster string // tag cluster name (clustered only)
 	MoteIDs        []string
 	Tasks          []string
 }
@@ -168,6 +169,7 @@ type RunLogEntry struct {
 	Deferred        int     `json:"deferred,omitempty"`
 	AvgConfidence   float64 `json:"avg_confidence,omitempty"`
 	AvgAgreement    float64 `json:"avg_agreement,omitempty"`
+	ReconFailed     bool    `json:"recon_failed,omitempty"`
 }
 
 // ReviewResult summarizes interactive vision review.
@@ -179,10 +181,10 @@ type ReviewResult struct {
 
 // Pattern represents an observed pattern in the lucid log.
 type Pattern struct {
-	PatternID   string `json:"pattern_id"`
-	Description string `json:"description"`
+	PatternID   string   `json:"pattern_id"`
+	Description string   `json:"description"`
 	MoteIDs     []string `json:"mote_ids"`
-	Strength    float64 `json:"strength"`
+	Strength    float64  `json:"strength"`
 }
 
 // UnmarshalJSON handles both string and object forms of Pattern.

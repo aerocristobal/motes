@@ -248,7 +248,7 @@ func TestBuildReconciliationPrompt_LensMode(t *testing.T) {
 	ll := NewLucidLog(2000)
 
 	// Lens mode: passes lenses
-	result := pb.BuildReconciliationPrompt(ll, "survivorship_bias", "inversion")
+	result := pb.BuildReconciliationPrompt(ll, nil, "survivorship_bias", "inversion")
 	if !strings.Contains(result, "survivorship_bias") {
 		t.Error("lens mode recon: expected lens names in prompt")
 	}
@@ -257,7 +257,7 @@ func TestBuildReconciliationPrompt_LensMode(t *testing.T) {
 	}
 
 	// Legacy mode: no lenses
-	legacy := pb.BuildReconciliationPrompt(ll)
+	legacy := pb.BuildReconciliationPrompt(ll, nil)
 	if strings.Contains(legacy, "Lens Mode") {
 		t.Error("legacy recon: should not contain lens mode section")
 	}
