@@ -90,7 +90,9 @@ func runGithubImport(cmd *cobra.Command, args []string) error {
 	allMotes, _ := mm.ReadAllParallel()
 	if allMotes != nil {
 		im.Rebuild(allMotes)
-		_ = rebuildMoteBM25(root, allMotes)
+		if withGlobal, err := readAllWithGlobal(mm); err == nil {
+			_ = rebuildMoteBM25(root, withGlobal)
+		}
 	}
 
 	fmt.Printf("\nImport complete: %d created, %d skipped, %d errors\n", created, skipped, errCount)

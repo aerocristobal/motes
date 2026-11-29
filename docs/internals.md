@@ -70,6 +70,17 @@ Each agent has its own native memory mechanism that motes treats as opaque:
 
 Motes never reads or writes any of these. Cross-agent shared knowledge flows through `MOTES.md`; per-agent thread carry-over stays in each agent's native subsystem.
 
+### BM25 index versioning
+
+Persisted BM25 indexes (`.memory/mote_bm25.json`, `strata/<corpus>/bm25.json`, `~/.motes/strata/<corpus>/bm25.json`) carry a `version` field (`strata.CurrentBM25Version`, currently 2: raw term counts). An index without it (version 0) or with any other value, older or newer, is stale. Indexes are derived data, so loaders self-heal by rebuilding and persisting the result:
+
+- Project index (`loadMoteBM25`): rebuilt from local plus global motes.
+- Reference corpus (`StrataManager.loadBM25`): rebuilt from `chunks.jsonl`. If that file is missing, the query fails with an error naming the corpus and telling the user to re-ingest it (`mote strata add <path> --corpus=<name>`); the stale index is never used for scoring.
+
+An index at the current version is used as-is and not rewritten.
+
+Separately, `core.LoadConfig` migrates old-scale BM25 thresholds on load (`internal/core/config_migrate.go`): in each `config.yaml` layer, the three `min_score` keys that exactly equal their pre-BM25-001 defaults are rewritten in place to the new defaults (minimal byte edit, idempotent, write failures only warn).
+
 ## Project Conventions
 
 - Motes are parsed by splitting on `---` boundaries, unmarshaling YAML into Go structs, body is everything below second `---`

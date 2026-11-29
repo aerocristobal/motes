@@ -38,11 +38,16 @@ func runIndexRebuild(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("rebuild: %w", err)
 	}
 
-	// Rebuild mote BM25 index
-	if err := rebuildMoteBM25(root, motes); err != nil {
+	// Rebuild mote BM25 index over local + global motes so global memories
+	// stay searchable (index.jsonl above remains project-local).
+	bm25Motes, err := readAllWithGlobal(mm)
+	if err != nil {
+		return fmt.Errorf("read motes with global: %w", err)
+	}
+	if err := rebuildMoteBM25(root, bm25Motes); err != nil {
 		return fmt.Errorf("rebuild BM25 index: %w", err)
 	}
-	fmt.Printf("Rebuilt mote BM25 index (%d documents)\n", len(motes))
+	fmt.Printf("Rebuilt mote BM25 index (%d documents)\n", len(bm25Motes))
 
 	idx, _ := im.Load()
 	fmt.Printf("Index rebuilt: %d motes, %d edges, %d unique tags\n",

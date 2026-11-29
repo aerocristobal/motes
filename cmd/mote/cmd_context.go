@@ -3,6 +3,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"sort"
@@ -246,6 +247,9 @@ func augmentFromStrata(root string, cfg *core.Config, topic string, results []co
 			topK = 3
 		}
 		chunks, err := sm.Query(topic, corpus, topK)
+		if errors.Is(err, strata.ErrReingestRequired) {
+			fmt.Fprintln(os.Stderr, "warning:", err)
+		}
 		if err != nil || len(chunks) == 0 {
 			continue
 		}
