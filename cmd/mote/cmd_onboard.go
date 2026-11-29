@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -1432,7 +1433,7 @@ func ensureGeminiSettings(geminiDir string, dryRun bool) error {
 		hooks = map[string]interface{}{}
 	}
 
-	migrateGeminiSessionEnd(hooks)
+	removed := migrateGeminiLegacyHooks(hooks)
 
 	var installed []string
 	for _, spec := range desiredGeminiHooks() {
@@ -1474,11 +1475,14 @@ func ensureGeminiSettings(geminiDir string, dryRun bool) error {
 		ctx["fileName"] = fileNames
 	}
 
-	if len(installed) == 0 && !contextChanged {
+	if len(installed) == 0 && !contextChanged && len(removed) == 0 {
 		return nil
 	}
 
 	if dryRun {
+		if len(removed) > 0 {
+			fmt.Printf("  Would remove legacy gemini hooks: %s\n", strings.Join(removed, ", "))
+		}
 		if len(installed) > 0 {
 			fmt.Printf("  Would install gemini hooks: %s\n", strings.Join(installed, ", "))
 		}
@@ -1503,6 +1507,9 @@ func ensureGeminiSettings(geminiDir string, dryRun bool) error {
 	if err := core.AtomicWrite(settingsPath, newData, 0644); err != nil {
 		return fmt.Errorf("write gemini settings.json: %w", err)
 	}
+	for _, r := range removed {
+		fmt.Printf("  removed legacy gemini hook: %s\n", r)
+	}
 	for _, name := range installed {
 		fmt.Printf("  installed gemini hook: %s\n", name)
 	}
@@ -1512,43 +1519,75 @@ func ensureGeminiSettings(geminiDir string, dryRun bool) error {
 	return nil
 }
 
-// migrateGeminiSessionEnd drops the old SessionEnd entry that ran the flush-only
-// `mote session-end --hook`; it is replaced by the detached full run.
-func migrateGeminiSessionEnd(hooks map[string]interface{}) {
-	old := geminiAgentKindPrefix + "mote session-end --hook"
-	entries, ok := hooks["SessionEnd"].([]interface{})
-	if !ok {
-		return
+// migrateGeminiLegacyHooks drops hook entries that earlier mote versions
+// installed and the current desiredGeminiHooks replace:
+//   - the un-prefixed form of every desired command (installs from before the
+//     MOTE_AGENT_KIND prefix), which would otherwise run beside the prefixed
+//     one, so prime and prompt-context injected their context twice;
+//   - the flush-only SessionEnd `mote session-end --hook`, in both forms,
+//     replaced by the detached full run.
+//
+// User-defined hooks are never touched. Returns the removed commands, in
+// event order, so the caller can report and persist the change.
+func migrateGeminiLegacyHooks(hooks map[string]interface{}) []string {
+	obsolete := map[string]bool{
+		"mote session-end --hook":                         true,
+		geminiAgentKindPrefix + "mote session-end --hook": true,
 	}
-	var kept []interface{}
-	for _, entry := range entries {
-		if entryRunsCommand(entry, old) {
+	for _, spec := range desiredGeminiHooks() {
+		if bare := strings.TrimPrefix(spec.command, geminiAgentKindPrefix); bare != spec.command {
+			obsolete[bare] = true
+		}
+	}
+
+	events := make([]string, 0, len(hooks))
+	for ev := range hooks {
+		events = append(events, ev)
+	}
+	sort.Strings(events)
+
+	var removed []string
+	for _, ev := range events {
+		entries, ok := hooks[ev].([]interface{})
+		if !ok {
 			continue
 		}
-		kept = append(kept, entry)
+		var kept []interface{}
+		for _, entry := range entries {
+			if cmd, ok := entryObsoleteCommand(entry, obsolete); ok {
+				removed = append(removed, fmt.Sprintf("%s: %s", ev, cmd))
+				continue
+			}
+			kept = append(kept, entry)
+		}
+		if len(kept) == len(entries) {
+			continue
+		}
+		if len(kept) == 0 {
+			delete(hooks, ev)
+		} else {
+			hooks[ev] = kept
+		}
 	}
-	if len(kept) == 0 {
-		delete(hooks, "SessionEnd")
-	} else {
-		hooks["SessionEnd"] = kept
-	}
+	return removed
 }
 
-// entryRunsCommand reports whether a hook entry contains a command equal to cmd.
-func entryRunsCommand(entry interface{}, cmd string) bool {
+// entryObsoleteCommand returns the first command in a hook entry that is in
+// obsolete.
+func entryObsoleteCommand(entry interface{}, obsolete map[string]bool) (string, bool) {
 	entryMap, ok := entry.(map[string]interface{})
 	if !ok {
-		return false
+		return "", false
 	}
 	hooksList, _ := entryMap["hooks"].([]interface{})
 	for _, h := range hooksList {
 		if hMap, ok := h.(map[string]interface{}); ok {
-			if c, _ := hMap["command"].(string); c == cmd {
-				return true
+			if c, _ := hMap["command"].(string); obsolete[c] {
+				return c, true
 			}
 		}
 	}
-	return false
+	return "", false
 }
 
 // stringInArray returns true if needle (a string) appears in arr. Used for
