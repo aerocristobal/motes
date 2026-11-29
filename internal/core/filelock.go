@@ -11,7 +11,9 @@ import (
 )
 
 // FileLock provides file-based advisory locking using flock(2).
-// Lock ordering: ops > batch > mote. Never acquire ops while holding mote.
+// Lock hierarchy (acquire in this order): mote locks (ascending ID) > ops >
+// batch > audit. Never acquire a mote lock while holding ops or batch.
+// See docs/internals.md "Lock hierarchy".
 type FileLock struct {
 	path string
 	file *os.File
