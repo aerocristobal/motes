@@ -197,17 +197,67 @@ func (mm *MoteManager) Root() string {
 	return mm.root
 }
 
-// LockMote returns a FileLock for a specific mote.
+// moteLockTimeout bounds how long LockMote waits for a per-mote lock before
+// failing. Package-level so tests can shorten it. Only mote locks time out;
+// batch, ops and index locks keep blocking (STORY-LOCK-001).
+var moteLockTimeout = 10 * time.Second
+
+// LockMote returns a FileLock for a specific mote. It polls TryLock until
+// moteLockTimeout elapses, then fails with an error naming the mote. A TryLock
+// error (e.g. the Windows stub) is surfaced immediately rather than retried.
+//
+// flock is per open file description: locking the same mote twice from one
+// process (even from the same goroutine) deadlocks against itself until the
+// timeout. Callers must never nest LockMote on the same ID.
 func (mm *MoteManager) LockMote(moteID string) (*FileLock, error) {
 	path, err := mm.moteFilePath(moteID)
 	if err != nil {
 		return nil, err
 	}
 	lock := NewFileLock(path + ".lock")
-	if err := lock.Lock(); err != nil {
-		return nil, fmt.Errorf("lock mote %s: %w", moteID, err)
+	deadline := time.Now().Add(moteLockTimeout)
+	delay := time.Millisecond
+	for {
+		acquired, err := lock.TryLock()
+		if err != nil {
+			return nil, fmt.Errorf("lock mote %s: %w", moteID, err)
+		}
+		if acquired {
+			return lock, nil
+		}
+		if !time.Now().Before(deadline) {
+			return nil, fmt.Errorf("lock mote %s: timed out after %s", moteID, moteLockTimeout)
+		}
+		time.Sleep(delay)
+		if delay < 20*time.Millisecond {
+			delay *= 2
+		}
 	}
-	return lock, nil
+}
+
+// lockMotes acquires the mote locks for ids in ascending ID order (deduped, so
+// a single ID yields a single lock). The returned func releases them all.
+func (mm *MoteManager) lockMotes(ids ...string) (func(), error) {
+	sorted := append([]string(nil), ids...)
+	sort.Strings(sorted)
+	var held []*FileLock
+	release := func() {
+		for i := len(held) - 1; i >= 0; i-- {
+			_ = held[i].Unlock()
+		}
+	}
+	for i, id := range sorted {
+		if i > 0 && id == sorted[i-1] {
+			continue
+		}
+		l, err := mm.LockMote(id)
+		if err != nil {
+			release()
+			return nil, err
+		}
+		held = append(held, l)
+	}
+	return release, nil
 }
 
 // LockBatch returns a FileLock for the access batch file.
@@ -505,11 +555,15 @@ type UpdateOpts struct {
 	Title         *string
 	Weight        *float64
 	Tags          []string // nil = no change, non-nil = replace
+	AddTags       []string // appended to the tags read under the mote lock
 	Body          *string
 	DeprecatedBy  *string
 	Parent        *string
 	Acceptance    []string // nil = no change, non-nil = replace
 	AcceptanceMet []bool   // nil = no change, non-nil = replace
+	// AddAcceptance appends criteria (each unmet) to the list read under the
+	// mote lock, so concurrent additions are never lost.
+	AddAcceptance []string
 	Size          *string
 	Action        *string
 	LastAccessed  *time.Time
@@ -593,6 +647,14 @@ func (mm *MoteManager) updateUnlocked(moteID string, opts UpdateOpts) error {
 		}
 		m.Tags = opts.Tags
 	}
+	if len(opts.AddTags) > 0 {
+		for _, tag := range opts.AddTags {
+			if err := security.ValidateTag(tag); err != nil {
+				return fmt.Errorf("invalid tag: %w", err)
+			}
+		}
+		m.Tags = append(m.Tags, opts.AddTags...)
+	}
 	if opts.LastAccessed != nil {
 		m.LastAccessed = opts.LastAccessed
 	}
@@ -632,6 +694,12 @@ func (mm *MoteManager) updateUnlocked(moteID string, opts UpdateOpts) error {
 	}
 	if opts.AcceptanceMet != nil {
 		m.AcceptanceMet = opts.AcceptanceMet
+	}
+	if len(opts.AddAcceptance) > 0 {
+		for range opts.AddAcceptance {
+			m.AcceptanceMet = append(m.AcceptanceMet, false)
+		}
+		m.Acceptance = append(m.Acceptance, opts.AddAcceptance...)
 	}
 	if opts.Size != nil {
 		if *opts.Size != "" {
@@ -718,7 +786,7 @@ func (mm *MoteManager) updateUnlocked(moteID string, opts UpdateOpts) error {
 	if opts.Weight != nil {
 		changedFields = append(changedFields, "weight")
 	}
-	if opts.Tags != nil {
+	if opts.Tags != nil || len(opts.AddTags) > 0 {
 		changedFields = append(changedFields, "tags")
 	}
 	if opts.Body != nil {
@@ -730,10 +798,10 @@ func (mm *MoteManager) updateUnlocked(moteID string, opts UpdateOpts) error {
 	if opts.Parent != nil {
 		changedFields = append(changedFields, "parent")
 	}
-	if opts.Acceptance != nil {
+	if opts.Acceptance != nil || len(opts.AddAcceptance) > 0 {
 		changedFields = append(changedFields, "acceptance")
 	}
-	if opts.AcceptanceMet != nil {
+	if opts.AcceptanceMet != nil || len(opts.AddAcceptance) > 0 {
 		changedFields = append(changedFields, "acceptance_met")
 	}
 	if opts.Size != nil {
@@ -1282,7 +1350,7 @@ func (mm *MoteManager) appendAccessBatchEntry(moteID, action string, primed bool
 	if err != nil {
 		return err
 	}
-	defer batchLock.Unlock()
+	defer func() { _ = batchLock.Unlock() }()
 
 	mm.accessBatchMux.Lock()
 	defer mm.accessBatchMux.Unlock()
@@ -1358,61 +1426,44 @@ func (mm *MoteManager) ReadPrimeSessionStats(n int) ([]PrimeSessionStats, error)
 // FlushAccessBatch reads the access batch, updates mote files, and removes the batch.
 // Uses flock + atomic rename to prevent TOCTOU races with concurrent appends.
 func (mm *MoteManager) FlushAccessBatch() error {
-	processingPath, err := mm.prepareBatchForProcessing()
-	if err != nil {
-		return err
-	}
-	if processingPath == "" {
-		return nil
-	}
-	mm.processAndApplyBatch(processingPath)
-	return nil
+	_, _, err := mm.flushBatchLocked()
+	return err
 }
 
 // FlushAccessBatchStats flushes the batch and returns stats (access count, mote count).
 // Uses flock + atomic rename to prevent TOCTOU races.
 func (mm *MoteManager) FlushAccessBatchStats() (accessCount, moteCount int, err error) {
-	processingPath, err := mm.prepareBatchForProcessing()
-	if err != nil {
-		return 0, 0, err
-	}
-	if processingPath == "" {
-		return 0, 0, nil
-	}
-	ac, mc := mm.processAndApplyBatch(processingPath)
-	return ac, mc, nil
+	return mm.flushBatchLocked()
 }
 
-// prepareBatchForProcessing handles the lock/rename preamble shared by both flush methods.
-// Returns the processing file path, or "" if there's nothing to process.
-func (mm *MoteManager) prepareBatchForProcessing() (string, error) {
+// flushBatchLocked applies any leftover .processing file from an interrupted
+// flush, then renames the live batch to .processing and applies it, all while
+// holding LockBatch. Doing every step under the lock means two concurrent
+// flushers can never both read the same .processing file, so each record is
+// applied exactly once. processAndApplyBatch takes no other lock (it reads and
+// atomically rewrites mote files directly), so holding the batch lock across
+// it cannot invert the lock hierarchy. Counts cover the fresh batch only.
+func (mm *MoteManager) flushBatchLocked() (int, int, error) {
 	batchPath := filepath.Join(mm.root, ".access_batch.jsonl")
 	processingPath := batchPath + ".processing"
 
-	// Process any leftover .processing file from a previous crash
-	mm.processAndApplyBatch(processingPath)
-
-	// Acquire batch lock, rename to .processing, release lock
 	batchLock, err := mm.LockBatch()
 	if err != nil {
-		return "", err
+		return 0, 0, err
 	}
+	defer func() { _ = batchLock.Unlock() }()
 
-	if _, statErr := os.Stat(batchPath); os.IsNotExist(statErr) {
-		batchLock.Unlock()
-		return "", nil
-	}
+	// Leftover from a previous crash: apply once, under the lock.
+	mm.processAndApplyBatch(processingPath)
 
 	if err := os.Rename(batchPath, processingPath); err != nil {
-		batchLock.Unlock()
 		if os.IsNotExist(err) {
-			return "", nil
+			return 0, 0, nil
 		}
-		return "", err
+		return 0, 0, err
 	}
-	batchLock.Unlock() // New appends go to fresh file
-
-	return processingPath, nil
+	ac, mc := mm.processAndApplyBatch(processingPath)
+	return ac, mc, nil
 }
 
 // processAndApplyBatch reads a batch file, groups entries by moteID, updates motes,
@@ -1919,9 +1970,19 @@ func (mm *MoteManager) PurgeTrash(retentionDays int, all bool) ([]string, error)
 	return purged, nil
 }
 
-// LinkLocked acquires the ops lock, then per-mote locks (in alphabetical ID order
-// to prevent deadlocks), before performing the link operation.
+// LinkLocked links sourceID to targetID under the full lock hierarchy
+// (see docs/internals.md "Lock hierarchy"): per-mote locks for source and
+// target in ascending ID order (one lock if they are equal), then the ops
+// lock. This serialises against Update/Claim, which take the same mote locks,
+// so a concurrent link and update of one mote never lose each other's write.
+// Link itself must not call LockMote: the locks are already held.
 func (mm *MoteManager) LinkLocked(sourceID, linkType, targetID string, im *IndexManager) error {
+	release, err := mm.lockMotes(sourceID, targetID)
+	if err != nil {
+		return err
+	}
+	defer release()
+
 	opsLock, err := mm.LockOps()
 	if err != nil {
 		return err
@@ -1931,8 +1992,14 @@ func (mm *MoteManager) LinkLocked(sourceID, linkType, targetID string, im *Index
 	return mm.Link(sourceID, linkType, targetID, im)
 }
 
-// UnlinkLocked acquires the ops lock before performing the unlink operation.
+// UnlinkLocked is LinkLocked's counterpart for removing a link; same lock order.
 func (mm *MoteManager) UnlinkLocked(sourceID, linkType, targetID string, im *IndexManager) error {
+	release, err := mm.lockMotes(sourceID, targetID)
+	if err != nil {
+		return err
+	}
+	defer release()
+
 	opsLock, err := mm.LockOps()
 	if err != nil {
 		return err

@@ -206,35 +206,19 @@ func runUpdate(cmd *cobra.Command, args []string) error {
 		parts = append(parts, fmt.Sprintf("weight=%v", updateWeight))
 	}
 	if cmd.Flags().Changed("add-tag") {
-		m, err := mm.Read(moteID)
-		if err != nil {
-			return fmt.Errorf("read mote: %w", err)
-		}
-		tags := m.Tags
-		for _, t := range updateAddTag {
-			tags = append(tags, t)
-		}
-		opts.Tags = tags
-		parts = append(parts, fmt.Sprintf("tags=%v", tags))
+		// Merged into the existing tags inside MoteManager.Update, under the
+		// mote lock, so concurrent tag additions are never lost.
+		opts.AddTags = updateAddTag
+		parts = append(parts, fmt.Sprintf("tags+=%v", updateAddTag))
 	}
 	if cmd.Flags().Changed("body") {
 		opts.Body = &updateBody
 		parts = append(parts, fmt.Sprintf("body=%s", updateBody))
 	}
 	if cmd.Flags().Changed("accept") {
-		m, err := mm.Read(moteID)
-		if err != nil {
-			return fmt.Errorf("read mote: %w", err)
-		}
-		acceptance := m.Acceptance
-		acceptanceMet := m.AcceptanceMet
-		for _, a := range updateAccept {
-			acceptance = append(acceptance, a)
-			acceptanceMet = append(acceptanceMet, false)
-		}
-		opts.Acceptance = acceptance
-		opts.AcceptanceMet = acceptanceMet
-		parts = append(parts, fmt.Sprintf("acceptance=%v", acceptance))
+		// Appended under the mote lock inside MoteManager.Update.
+		opts.AddAcceptance = updateAccept
+		parts = append(parts, fmt.Sprintf("acceptance+=%v", updateAccept))
 	}
 	if cmd.Flags().Changed("size") {
 		opts.Size = &updateSize

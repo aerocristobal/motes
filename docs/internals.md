@@ -81,6 +81,23 @@ An index at the current version is used as-is and not rewritten.
 
 Separately, `core.LoadConfig` migrates old-scale BM25 thresholds on load (`internal/core/config_migrate.go`): in each `config.yaml` layer, the three `min_score` keys that exactly equal their pre-BM25-001 defaults are rewritten in place to the new defaults (minimal byte edit, idempotent, write failures only warn).
 
+## Lock hierarchy
+
+All locks are `flock(2)` advisory locks on `.lock` files (`internal/core/filelock.go`). `flock` is per open file description, so a process that locks the same file twice through two opens deadlocks against itself: never nest a lock on the same file. Acquire in this order and never go backwards:
+
+| Order | Lock | File | Taken by |
+|-------|------|------|----------|
+| 1 | Mote lock (one per mote) | `nodes/<id>.md.lock` | `Update`, `Claim`, `LinkLocked`, `UnlinkLocked` |
+| 2 | Ops lock | `.ops.lock` | `LinkLocked`, `UnlinkLocked`, `mote session-end`, `mote constellation synthesize` |
+| 3 | Batch lock | `.batch.lock` | access-batch append and flush |
+| 4 | Audit lock (leaf) | `.audit.lock` | audit log appends (inside `Update`, `Claim`, `Link`) |
+
+- **Several mote locks** (link/unlink) are taken in ascending ID order, deduplicated: linking a mote to itself takes one lock. Because `Update` and `Claim` take the same per-mote lock, a concurrent link and update of one mote cannot lose each other's write. The index has no lock of its own; index writes happen under the ops lock.
+- **Never take a mote lock while holding ops or batch.** `Link`/`Unlink` (unlocked variants) and `updateUnlocked` assume the caller already holds the right locks and must not call `LockMote`. Holders of the ops lock that call `Link` directly (`session-end`, `constellation synthesize`) bypass the mote locks; they do not call `Update`/`Claim`.
+- **Mote lock timeout.** `LockMote` polls `TryLock` and fails after `moteLockTimeout` (10s) with `lock mote <id>: timed out after 10s`; a `TryLock` error (the Windows stub) is returned immediately. Ops, batch and audit locks block without a timeout. Keep mote-lock critical sections short: no LLM, network or full-store work (a waiter gives up after 10s).
+- **Access-batch flush** applies a leftover `.access_batch.jsonl.processing` file (from an interrupted flush) and the fresh batch entirely under the batch lock, so each record is applied exactly once.
+- `.dream.lock` (`TryLockDream`) is a separate non-blocking, process-level guard for dream cycles and is not part of this hierarchy.
+
 ## Project Conventions
 
 - Motes are parsed by splitting on `---` boundaries, unmarshaling YAML into Go structs, body is everything below second `---`
