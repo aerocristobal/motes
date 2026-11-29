@@ -294,7 +294,7 @@ BM25 score thresholds for automatic wikilinks at `mote add` and for dream conten
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `linking.max_auto_links` | int | `5` | Maximum wikilinks appended to a new mote (`0` disables auto-linking) |
-| `linking.min_score` | float | `6.0` | Minimum BM25 score of the new mote's title+body against an existing mote to auto-link it (was `0.1`) |
+| `linking.min_score` | float | `6.0` | Minimum BM25 score of the new mote's title+body against an existing mote to auto-link it (was `0.1`). The default value means "use the corpus-size-adaptive threshold": 1.1 × the best single-term score for the corpus (`maxIDF(N)`, about 1.3 at 4 motes, 3.9 at 50, 6.5 at 550), so one shared word never links but a small project still links related motes. Any other value is used as written |
 | `dream.pre_scan.content_similarity.min_score` | float | `3.0` | Minimum similarity score for content-similarity link candidates (was `1.0`). The default value means "use the corpus-size-adaptive threshold" in the dream pre-scan |
 
 ### strata

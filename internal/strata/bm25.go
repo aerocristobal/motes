@@ -126,6 +126,13 @@ const (
 	ceilingMultiplier      = 3.0
 )
 
+// linkingMarginOverMaxIDF scales the auto-link threshold (linking.min_score):
+// a single shared term scores at most about maxIDF(N) in an average-length
+// memory, so a bar slightly above maxIDF(N) blocks one incidental word at any
+// corpus size while still letting a few shared terms link in a tiny project
+// (a fixed 6.0 blocked every link below ~10 motes, where maxIDF is ~1-2).
+const linkingMarginOverMaxIDF = 1.1
+
 // maxIDF returns the maximum possible IDF for a corpus of size n
 // (the IDF of a term appearing in exactly 1 document).
 func maxIDF(n int) float64 {
@@ -133,6 +140,12 @@ func maxIDF(n int) float64 {
 		return 0
 	}
 	return math.Log((float64(n)-0.5)/1.5 + 1)
+}
+
+// LinkingThreshold returns the auto-link score bar for a corpus of n motes:
+// just above the best single-term score, maxIDF(n).
+func LinkingThreshold(n int) float64 {
+	return linkingMarginOverMaxIDF * maxIDF(n)
 }
 
 // computeAdaptiveThresholds scales BM25 thresholds proportionally to corpus size.
@@ -169,6 +182,9 @@ func clampThreshold(val, floor, ceiling float64) float64 {
 // ThresholdFor returns the adaptive threshold for a given usage.
 // Falls back to hardcoded defaults when Thresholds is nil.
 func (idx *BM25Index) ThresholdFor(usage string) float64 {
+	if usage == "linking" {
+		return LinkingThreshold(idx.DocCount)
+	}
 	if idx.Thresholds == nil {
 		switch usage {
 		case "prompt_context":
@@ -178,6 +194,9 @@ func (idx *BM25Index) ThresholdFor(usage string) float64 {
 		default:
 			return 1.0
 		}
+	}
+	if usage == "linking" {
+		return LinkingThreshold(idx.DocCount)
 	}
 	switch usage {
 	case "prompt_context":

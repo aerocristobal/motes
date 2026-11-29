@@ -277,7 +277,10 @@ const (
 	// DefaultLinkingMinScore: linking.min_score. Auto-link queries with the
 	// whole title+body, so scores sum over many terms; 6.0 exceeds the best
 	// single-term score (~idf <= 5.9) up to N~550, so one incidental shared
-	// word never links, while golden related pairs score >= 12.9.
+	// word never links, while golden related pairs score >= 12.9. It is also
+	// the sentinel for "use the adaptive threshold" (1.1 x maxIDF(N), see
+	// strata.LinkingThreshold), so tiny projects, where every term is common
+	// and related motes score ~1-2, still auto-link.
 	DefaultLinkingMinScore = 6.0
 	// DefaultRetrievalMinRelevanceScore: strata.retrieval.min_relevance_score.
 	// Topic queries are short; 3.0 drops hits on a single common word
