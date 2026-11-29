@@ -73,7 +73,7 @@ func TestScoreConfidence_LowPerformingType(t *testing.T) {
 		Rationale:   "old",
 	}
 	score := ScoreConfidence(v, stats, nil)
-	// With rebalanced weights (agreement=1.0 when voting disabled), score shifts slightly higher
+	// With rebalanced weights (agreement=0.75 when no corroboration signal), score shifts slightly higher
 	if score > 0.55 {
 		t.Errorf("low-performing type with low severity: expected < 0.55, got %.4f", score)
 	}
@@ -174,8 +174,8 @@ func TestScoreConfidence_ThresholdBoundary(t *testing.T) {
 func TestScoreConfidence_LowSeverityIncomplete(t *testing.T) {
 	// A low-severity incomplete vision should score below 0.6
 	v := Vision{
-		Type:     "staleness",
-		Severity: "low",
+		Type:      "staleness",
+		Severity:  "low",
 		Rationale: "old",
 	}
 	score := ScoreConfidence(v, nil, nil)
@@ -219,13 +219,12 @@ func TestScoreAgreement_CrossLens(t *testing.T) {
 		CrossLensAgreement: []string{"survivorship_bias", "inversion"},
 	}
 	score := ScoreConfidence(vCrossLens, nil, nil)
-	// Cross-lens agreement (0.85) should boost overall score vs no agreement (1.0)
-	// Both use the same agreement weight so they're similar, but cross-lens is high value
+	// Two-lens agreement scores 0.90 for the agreement component
 	if score < 0.4 || score > 0.9 {
 		t.Errorf("cross-lens vision: expected 0.4-0.9, got %.4f", score)
 	}
 
-	// A single-lens vision should not be penalized (neutral 1.0 like single-run)
+	// A single-lens vision is scored below corroborated ones (0.60 agreement component)
 	vSingleLens := Vision{
 		Type:        "link_suggestion",
 		Action:      "add_link",
@@ -237,7 +236,7 @@ func TestScoreAgreement_CrossLens(t *testing.T) {
 		LensSource:  "inversion",
 	}
 	scoreSingle := ScoreConfidence(vSingleLens, nil, nil)
-	// Single-lens with no cross-lens agreement: neutral (1.0 for agreement component)
+	// Single-lens with no cross-lens agreement: 0.60 for agreement component
 	if scoreSingle < 0.4 || scoreSingle > 0.9 {
 		t.Errorf("single-lens vision: expected 0.4-0.9, got %.4f", scoreSingle)
 	}

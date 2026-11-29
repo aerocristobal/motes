@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: MIT
 package dream
 
+import "math"
+
 // ScoreConfidence computes a deterministic confidence score (0.0-1.0) for a vision
 // based on historical performance, structural completeness, severity, source mote quality,
 // and self-consistency agreement.
 func ScoreConfidence(v Vision, stats map[string]*FeedbackStats, preScores map[string]float64) float64 {
 	const (
-		wHistory    = 0.35
-		wStructure  = 0.20
-		wSeverity   = 0.15
+		wHistory     = 0.35
+		wStructure   = 0.20
+		wSeverity    = 0.15
 		wMoteQuality = 0.10
-		wAgreement  = 0.20
+		wAgreement   = 0.20
 	)
 
 	hist := scoreHistorical(v.Type, stats)
@@ -32,17 +34,24 @@ func ScoreConfidence(v Vision, stats map[string]*FeedbackStats, preScores map[st
 }
 
 // scoreAgreement returns a 0.0-1.0 score for the agreement component of a vision.
-// In lens mode (CrossLensAgreement set): returns 0.85 for cross-lens corroboration.
-// In voting mode (Agreement > 0): returns the agreement fraction.
-// In single-run mode (both absent): returns 1.0 (neutral — not penalized for lack of redundancy).
+// Lens mode (CrossLensAgreement): 3+ lenses score 1.0, 2 lenses 0.90.
+// Voting mode (Agreement > 0): the agreement fraction, capped at 1.0.
+// Lens mode, lone finding (LensSource set, no corroboration): 0.60.
+// Single-run mode (no corroboration signal at all): 0.75, neutral.
 func scoreAgreement(v Vision) float64 {
-	if len(v.CrossLensAgreement) >= 2 {
-		return 0.85 // strong signal: two analytically distinct lenses agreed
+	switch n := len(v.CrossLensAgreement); {
+	case n >= 3:
+		return 1.0
+	case n == 2:
+		return 0.90
 	}
 	if v.Agreement > 0 {
-		return v.Agreement
+		return math.Min(v.Agreement, 1.0)
 	}
-	return 1.0 // neutral when neither voting nor lens mode produced agreement
+	if v.LensSource != "" {
+		return 0.60 // lone lens finding: nothing corroborates it
+	}
+	return 0.75 // neutral: no corroboration signal either way
 }
 
 // scoreHistorical returns a 0.0-1.0 score based on past feedback for this vision type.
