@@ -23,7 +23,7 @@ staged_go_files="$(git diff --cached --name-only --diff-filter=ACM -- '*.go')"
 echo "$staged_go_files" | xargs gofmt -w
 echo "$staged_go_files" | xargs git add
 
-CGO_ENABLED=0 go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.10.1 \
+CGO_ENABLED=0 go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0 \
     run --new-from-rev=HEAD --fix
 
 echo "$staged_go_files" | xargs git add
