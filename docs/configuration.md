@@ -336,9 +336,9 @@ Because scores are about 100x larger for normal-length memories, every score thr
 
 The two adaptive thresholds still scale with corpus size.
 
-**If you set any of the three `min_score` keys explicitly** in the project or global `config.yaml`, a value from the old scale now matches almost everything. `mote doctor` prints an advisory for each explicit value below half of the new default. It never edits your config; raise the value or delete the key to inherit the default. Defaults you never wrote are not flagged.
+`mote init` wrote every default into `config.yaml`, so existing configs pin the old values. When the project or global `config.yaml` holds exactly the old default for one of the three `min_score` keys (`1`, `0.1`, `0.3`), it is migrated in place to the new default on first load: only that value is rewritten, comments and formatting are preserved, and a failed write only prints a warning (the new value still applies for that run). **Any other explicit value is treated as deliberate and left alone**, but `mote doctor` prints an advisory for each one below half of the new default, since a value from the old scale now matches almost everything. Raise it or delete the key to inherit the default. Defaults you never wrote are not flagged.
 
-Persisted mote indexes built before this change keep the old term frequencies until they are rebuilt (`mote index rebuild`); until then scores and thresholds are mismatched. Automatic detection and rebuild is tracked in STORY-BM25-002.
+Stale indexes now rebuild automatically on first use: persisted indexes built before this change carry no `version` field, and are rebuilt from motes (project) or `chunks.jsonl` (reference corpora) when first loaded. A corpus whose `chunks.jsonl` is missing cannot be rebuilt and reports an error telling you to re-ingest it (`mote strata add <path> --corpus=<name>`). `mote index rebuild` still forces a rebuild.
 
 ## Sample Configurations
 

@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -259,9 +260,13 @@ func (sm *StrataManager) QueryAll(topic string, topK int) ([]ChunkResult, error)
 	}
 
 	var allResults []ChunkResult
+	var reingest []error
 	for _, c := range corpora {
 		results, err := sm.Query(topic, c.Manifest.Name, topK)
 		if err != nil {
+			if errors.Is(err, ErrReingestRequired) {
+				reingest = append(reingest, err)
+			}
 			continue
 		}
 		allResults = append(allResults, results...)
@@ -274,7 +279,9 @@ func (sm *StrataManager) QueryAll(topic string, topK int) ([]ChunkResult, error)
 	if len(allResults) > topK {
 		allResults = allResults[:topK]
 	}
-	return allResults, nil
+	// Results from healthy corpora are still returned alongside the error so
+	// callers can report corpora that need re-ingesting without losing them.
+	return allResults, errors.Join(reingest...)
 }
 
 // ListCorpora returns info about all available corpora.
@@ -587,6 +594,15 @@ func (sm *StrataManager) writeBM25(corpus string, idx *BM25Index) error {
 	return core.AtomicWrite(path, data, 0644)
 }
 
+// ErrReingestRequired is returned when a corpus index is stale and cannot be
+// rebuilt because its chunks.jsonl is missing.
+var ErrReingestRequired = errors.New("corpus must be re-ingested")
+
+// loadBM25 loads a corpus index. An index whose Version differs from
+// CurrentBM25Version (older, missing or newer) is rebuilt from chunks.jsonl and
+// persisted; a current index is returned untouched. If the stale index has no
+// chunks.jsonl to rebuild from, ErrReingestRequired is returned and the old
+// index is not used.
 func (sm *StrataManager) loadBM25(corpus string) (*BM25Index, error) {
 	corpusDir, err := sm.corpusDir(corpus)
 	if err != nil {
@@ -601,7 +617,22 @@ func (sm *StrataManager) loadBM25(corpus string) (*BM25Index, error) {
 	if err := json.Unmarshal(data, &idx); err != nil {
 		return nil, err
 	}
-	return &idx, nil
+	if idx.Version == CurrentBM25Version {
+		return &idx, nil
+	}
+
+	chunks, err := sm.loadChunks(corpus)
+	if os.IsNotExist(err) {
+		return nil, fmt.Errorf("keyword index for corpus %q is from an older version and its chunks are missing; re-ingest with `mote strata add <path> --corpus=%s`: %w", corpus, corpus, ErrReingestRequired)
+	}
+	if err != nil {
+		return nil, err
+	}
+	rebuilt := BuildBM25Index(chunks)
+	if err := sm.writeBM25(corpus, rebuilt); err != nil {
+		return nil, err
+	}
+	return rebuilt, nil
 }
 
 func (sm *StrataManager) writeManifest(corpus string, m CorpusManifest) error {

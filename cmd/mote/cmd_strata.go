@@ -3,6 +3,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -151,7 +152,11 @@ func runStrataQuery(cmd *cobra.Command, args []string) error {
 		results, err = sm.QueryAll(topic, topK)
 	}
 	if err != nil {
-		return err
+		// QueryAll returns partial results alongside re-ingest errors.
+		if !errors.Is(err, strata.ErrReingestRequired) || strataCorpus != "" {
+			return err
+		}
+		fmt.Fprintln(os.Stderr, "warning:", err)
 	}
 
 	if len(results) == 0 {
