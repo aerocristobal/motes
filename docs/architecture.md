@@ -217,11 +217,13 @@ All file writes use write-to-temp-then-rename:
 
 ```go
 func AtomicWrite(path string, data []byte, perm os.FileMode) error {
-    tmp := path + ".tmp"
-    if err := os.WriteFile(tmp, data, perm); err != nil {
+    // unique dot-prefixed temp in the target's directory, so concurrent writers never collide
+    f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*.tmp")
+    if err != nil {
         return err
     }
-    return os.Rename(tmp, path) // atomic on POSIX
+    // write, f.Sync(), Close, Chmod(perm); on any error remove the temp
+    return os.Rename(f.Name(), path) // atomic on POSIX
 }
 ```
 

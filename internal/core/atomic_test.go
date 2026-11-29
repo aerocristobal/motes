@@ -25,8 +25,8 @@ func TestAtomicWrite(t *testing.T) {
 	}
 
 	// Temp file should not exist
-	if _, err := os.Stat(path + ".tmp"); !os.IsNotExist(err) {
-		t.Error("temp file should be cleaned up after rename")
+	if tmp := listTempFiles(t, dir); len(tmp) != 0 {
+		t.Errorf("temp files should be cleaned up after rename: %v", tmp)
 	}
 }
 
