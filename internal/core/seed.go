@@ -346,19 +346,65 @@ func ExtractKeywords(s string) []string {
 }
 
 func extractKeywords(s string) []string {
-	words := strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
-	})
 	seen := make(map[string]bool)
 	var result []string
-	for _, w := range words {
+	add := func(w string) {
 		if len(w) < 2 || stopWords[w] || seen[w] {
-			continue
+			return
 		}
 		seen[w] = true
 		result = append(result, w)
 	}
+	// Whitespace-delimited fields first, so a compound tag such as "session-end",
+	// "go1.25" or "read_cache" survives as a single token (ValidateTag allows
+	// [a-zA-Z0-9._-]). The compound is emitted before its alphanumeric parts.
+	for _, field := range strings.Fields(strings.ToLower(s)) {
+		field = strings.TrimFunc(field, func(r rune) bool {
+			return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+		})
+		if isCompoundToken(field) {
+			add(field)
+		}
+		for _, w := range strings.FieldsFunc(field, func(r rune) bool {
+			return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+		}) {
+			add(w)
+		}
+	}
 	return result
+}
+
+// isCompoundToken reports whether w is a single tag-shaped token (only
+// [a-z0-9._-]) that contains at least one joining character.
+func isCompoundToken(w string) bool {
+	joined := false
+	for _, r := range w {
+		switch {
+		case r == '.' || r == '-' || r == '_':
+			joined = true
+		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'):
+		default:
+			return false
+		}
+	}
+	return joined
+}
+
+// KnownTagKeywords returns the keywords that are real tags of at least one
+// mote (keys of tagStats), using the tag's stored spelling so scoring can look
+// up its count. Ordinary prompt words are dropped so they earn no tag-rarity bonus.
+func KnownTagKeywords(keywords []string, tagStats map[string]int) []string {
+	lower := make(map[string]string, len(tagStats))
+	for tag := range tagStats {
+		lower[strings.ToLower(tag)] = tag
+	}
+	var out []string
+	for _, kw := range keywords {
+		if tag, ok := lower[kw]; ok {
+			out = append(out, tag)
+		}
+	}
+	return out
 }
 
 func extractKeywordsFromPaths(paths []string) []string {

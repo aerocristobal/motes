@@ -98,7 +98,7 @@ func runContext(cmd *cobra.Command, args []string) error {
 	}
 
 	// Matched tags for scoring context
-	matchedTags := core.ExtractKeywords(topic)
+	matchedTags := matchedTagsFor(topic, idx)
 
 	// Score and traverse
 	scorer := core.NewScoreEngine(cfg.Scoring, idx.ConceptStats)
@@ -482,4 +482,10 @@ func printContradictions(results []core.ScoredMote, idx *core.EdgeIndex) {
 		}
 		fmt.Println("  Consider resolving: deprecate one, or create a superseding mote")
 	}
+}
+
+// matchedTagsFor returns the topic keywords that are real tags of some mote.
+// Only these feed the tag-rarity bonus in Traverse; ordinary words earn nothing.
+func matchedTagsFor(topic string, idx *core.EdgeIndex) []string {
+	return core.KnownTagKeywords(core.ExtractKeywords(topic), idx.TagStats)
 }
