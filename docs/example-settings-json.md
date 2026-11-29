@@ -56,4 +56,4 @@ Hooks are installed automatically by `mote onboard`. You can also add them manua
 | **SessionStart** | Primes context at session start. Differentiated matchers provide startup (full), resume (abbreviated), compact (full + snippets), and clear (full) modes. |
 | **PreCompact** | Re-primes context before context window compaction so important motes survive. |
 | **UserPromptSubmit** | Injects per-prompt context (active task progress, relevant motes). |
-| **Stop** | Flushes access batch and creates session summary on session end. Fires automatically — no need for Claude to remember to call `mote session-end`. |
+| **Stop** | Flushes the pending access batch at the end of every turn and prints `{}`. It does nothing else (no session summary, linking, or ingest, and `.memory/.session` is left alone), and exits 0 silently outside a motes project. Run `mote session-end` explicitly for the full routine. |

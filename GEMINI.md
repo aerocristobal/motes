@@ -18,7 +18,7 @@ adds Gemini-CLI-specific tooling notes only.
   - `BeforeAgent` → `mote prompt-context` (Gemini's analog of Claude's `UserPromptSubmit`)
   - `SessionEnd` → `mote session-end --hook` with explicit **300000ms timeout**
 - `mote onboard --gemini` installs the same three hooks at `~/.gemini/settings.json`. Auto-detected when `~/.gemini/` exists.
-- **Timeouts are in milliseconds.** Gemini's default is 60000ms (60s); the `mote session-end --hook` flush regularly takes 2–3 minutes on large projects, so we set 300000ms explicitly. Without it the hook gets killed mid-flight.
+- **Timeouts are in milliseconds.** Gemini's default is 60000ms (60s); `mote session-end --hook` now only flushes pending access reads and is fast; the 300000ms timeout is retained as generous headroom.
 - See [`docs/example-gemini-config.md`](docs/example-gemini-config.md) for the full reference.
 - Manage with `/hooks panel`, `/hooks enable-all`, `/hooks disable <name>`.
 

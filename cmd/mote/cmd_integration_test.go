@@ -15,7 +15,7 @@ import (
 
 // setupIntegrationTest creates .memory/ in a temp dir and chdir's into it.
 // Tests using this MUST NOT call t.Parallel().
-func setupIntegrationTest(t *testing.T) (string, func()) {
+func setupIntegrationTest(t testing.TB) (string, func()) {
 	t.Helper()
 	tmpDir := t.TempDir()
 	memDir := filepath.Join(tmpDir, ".memory")

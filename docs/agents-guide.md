@@ -51,7 +51,7 @@ Don't. The project's distribution model is "single static binary, zero config." 
 
 ### "The stop hook seems slow / hung"
 
-`mote session-end --hook` does substantial work on every session end (full `ReadAllParallel`, BM25 across all motes, optional concept enrichment, optional strata re-ingest, full edge-index rebuild). For a project with thousands of motes (including the global layer at `~/.claude/memory/`), it can take 2-3 minutes. Not stalled — actively working. Possible improvements (skip BM25 when no session motes were touched, separate fast/slow hooks, incremental rebuilds) are real but not currently scheduled.
+`mote session-end --hook` only flushes pending access reads (`.access_batch.jsonl`) and prints `{}`; it should finish in well under 50 ms. If it hangs, look for a stuck process holding `.memory/.batch.lock`. The heavy routine (session summary mote, co-access linking, concept enrichment, strata re-ingest, edge-index rebuild) runs only when you invoke `mote session-end` explicitly, and on a project with thousands of motes it can take minutes.
 
 ### "I just made a multi-file edit and one file's tabs are gone"
 
@@ -75,7 +75,7 @@ Each agent installation has its own memory index:
 - Every command supports `--json` for machine-readable output (where output structure matters)
 - All state lives in plain text under `.memory/` so agents can `cat`/`grep` directly when needed
 - No interactive-only operations — every flow has a non-interactive path (`--from=fresh`, `--dry-run`, `--quiet`, etc.)
-- Hooks (`mote prime --hook`, `mote prompt-context`, `mote session-end --hook`) emit JSON shaped for in-context injection
+- Hooks (`mote prime --hook`, `mote prompt-context`, `mote session-end --hook`) emit JSON on stdout (`session-end --hook` always emits `{}`)
 
 If you find yourself unable to do something programmatically that's possible interactively, **that's a bug**. File a task mote.
 

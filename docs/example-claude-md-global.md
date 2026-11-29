@@ -56,7 +56,7 @@ Mote installs Claude Code hooks automatically via `mote onboard`:
 - **SessionStart** — `mote prime --hook` (differentiated: startup, resume, compact, clear)
 - **PreCompact** — `mote prime --hook --mode=compact`
 - **UserPromptSubmit** — `mote prompt-context`
-- **Stop** — `mote session-end --hook` (guaranteed cleanup even if session ends abruptly)
+- **Stop** — `mote session-end --hook` (flushes pending access reads after every turn; nothing else)
 
 Re-run `mote onboard` to install or update hooks.
 

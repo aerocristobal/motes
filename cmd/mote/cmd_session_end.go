@@ -30,49 +30,40 @@ func init() {
 	rootCmd.AddCommand(sessionEndCmd)
 	sessionEndCmd.Flags().BoolVar(&sessionEndDryRun, "dry-run", false, "Print link suggestions without creating them")
 	sessionEndCmd.Flags().BoolVar(&sessionEndNoSummary, "no-summary", false, "Skip auto-creating session context mote")
-	sessionEndCmd.Flags().BoolVar(&sessionEndHook, "hook", false, "Wrap output in {\"additionalContext\": ...} JSON for hooks")
+	sessionEndCmd.Flags().BoolVar(&sessionEndHook, "hook", false, "Turn-end hook mode: only flush pending access reads and print {}")
 }
 
 func runSessionEnd(cmd *cobra.Command, args []string) error {
 	if sessionEndHook {
-		return runSessionEndHook(cmd, args)
+		return runSessionEndHook(cmd.OutOrStdout())
 	}
-	return runSessionEndInner(cmd, args)
+	return runSessionEndInner(cmd.OutOrStdout())
 }
 
-func runSessionEndHook(cmd *cobra.Command, args []string) error {
-	old := os.Stdout
-	r, w, err := os.Pipe()
-	if err != nil {
-		return err
+// runSessionEndHook is the per-turn hook entry point. It only flushes pending
+// access reads and replies with an empty JSON object; the heavy session
+// routine lives in explicit `mote session-end`. Outside a motes project it
+// succeeds silently.
+func runSessionEndHook(out io.Writer) error {
+	if root, err := findMemoryRoot(); err == nil {
+		if err := runHookFlush(root); err != nil {
+			return err
+		}
 	}
-	os.Stdout = w
-
-	runErr := runSessionEndInner(cmd, args)
-
-	w.Close()
-	os.Stdout = old
-
-	captured, _ := io.ReadAll(r)
-	if runErr != nil {
-		return runErr
-	}
-
-	text := strings.TrimSpace(string(captured))
-	if text == "" {
-		fmt.Println("{}")
-		return nil
-	}
-
-	out := struct {
-		AdditionalContext string `json:"additionalContext"`
-	}{AdditionalContext: text}
-	data, _ := json.Marshal(out)
-	fmt.Println(string(data))
+	_, _ = fmt.Fprintln(out, "{}")
 	return nil
 }
 
-func runSessionEndInner(cmd *cobra.Command, args []string) error {
+// runHookFlush applies pending access records (including a leftover
+// .access_batch.jsonl.processing from a crash) and does nothing else.
+func runHookFlush(root string) error {
+	if _, _, err := core.NewMoteManager(root).FlushAccessBatchStats(); err != nil {
+		return fmt.Errorf("flush access batch: %w", err)
+	}
+	return nil
+}
+
+func runSessionEndInner(out io.Writer) error {
 	root := mustFindRoot()
 
 	mm := core.NewMoteManager(root)
@@ -120,7 +111,7 @@ func runSessionEndInner(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("flush access batch: %w", err)
 	}
 	if accessCount > 0 {
-		fmt.Printf("Flushed %d access updates to %d motes.\n", accessCount, moteCount)
+		_, _ = fmt.Fprintf(out, "Flushed %d access updates to %d motes.\n", accessCount, moteCount)
 		hadOutput = true
 	}
 
@@ -162,20 +153,20 @@ func runSessionEndInner(cmd *cobra.Command, args []string) error {
 			fmt.Fprintf(os.Stderr, "warning: write prime stats: %v\n", writeErr)
 		}
 		if len(primedSet) > 0 {
-			fmt.Printf("Prime hit rate: %d/%d (%.0f%%)\n", len(hitIDs), len(primedIDs), hitRate*100)
+			_, _ = fmt.Fprintf(out, "Prime hit rate: %d/%d (%.0f%%)\n", len(hitIDs), len(primedIDs), hitRate*100)
 			hadOutput = true
 		}
 	}
 
 	if showNudge {
-		fmt.Printf("📦 %d completed tasks not yet crystallized. `mote crystallize --candidates`\n", nudgeCount)
+		_, _ = fmt.Fprintf(out, "📦 %d completed tasks not yet crystallized. `mote crystallize --candidates`\n", nudgeCount)
 		hadOutput = true
 	}
 
 	// Auto-ingest changed files into _codebase corpus
 	ingested, ingestErr := autoIngestChangedFiles(root)
 	if ingestErr == nil && ingested > 0 {
-		fmt.Printf("Auto-ingested %d changed files into _codebase corpus.\n", ingested)
+		_, _ = fmt.Fprintf(out, "Auto-ingested %d changed files into _codebase corpus.\n", ingested)
 		hadOutput = true
 	}
 
@@ -202,7 +193,7 @@ func runSessionEndInner(cmd *cobra.Command, args []string) error {
 					_ = mm.Link(m.ID, "informed_by", id, simm)
 				}
 			}
-			fmt.Printf("Created session summary: %s\n", m.ID)
+			_, _ = fmt.Fprintf(out, "Created session summary: %s\n", m.ID)
 			hadOutput = true
 		}
 	}
@@ -222,16 +213,16 @@ func runSessionEndInner(cmd *cobra.Command, args []string) error {
 			}
 		}
 		if len(uncrystallized) > 0 {
-			fmt.Println("\nCrystallization candidates:")
+			_, _ = fmt.Fprintln(out, "\nCrystallization candidates:")
 			limit := 5
 			if len(uncrystallized) < limit {
 				limit = len(uncrystallized)
 			}
 			for _, id := range uncrystallized[:limit] {
-				fmt.Printf("  mote crystallize %s\n", id)
+				_, _ = fmt.Fprintf(out, "  mote crystallize %s\n", id)
 			}
 			if len(uncrystallized) > 5 {
-				fmt.Printf("  ...and %d more\n", len(uncrystallized)-5)
+				_, _ = fmt.Fprintf(out, "  ...and %d more\n", len(uncrystallized)-5)
 			}
 			hadOutput = true
 		}
@@ -297,19 +288,19 @@ func runSessionEndInner(cmd *cobra.Command, args []string) error {
 					limit = len(suggestions)
 				}
 				if sessionEndDryRun {
-					fmt.Println("\nCo-access link suggestions:")
+					_, _ = fmt.Fprintln(out, "\nCo-access link suggestions:")
 					for _, s := range suggestions[:limit] {
-						fmt.Printf("  mote link %s relates_to %s  (shared: %s)\n",
+						_, _ = fmt.Fprintf(out, "  mote link %s relates_to %s  (shared: %s)\n",
 							s.a, s.b, strings.Join(s.sharedTags, ", "))
 					}
 				} else {
-					fmt.Println("\nAuto-linked co-accessed motes:")
+					_, _ = fmt.Fprintln(out, "\nAuto-linked co-accessed motes:")
 					for _, s := range suggestions[:limit] {
 						if err := mm.Link(s.a, "relates_to", s.b, im); err != nil {
 							fmt.Fprintf(os.Stderr, "  warning: failed to link %s <-> %s: %v\n", s.a, s.b, err)
 							continue
 						}
-						fmt.Printf("  %s <-> %s  (shared: %s)\n",
+						_, _ = fmt.Fprintf(out, "  %s <-> %s  (shared: %s)\n",
 							s.a, s.b, strings.Join(s.sharedTags, ", "))
 					}
 				}
@@ -368,7 +359,7 @@ func runSessionEndInner(cmd *cobra.Command, args []string) error {
 					for _, t := range validTerms {
 						wikiLinks += " [[" + t + "]]"
 					}
-					fmt.Printf("  Enrich %s:%s\n", id, wikiLinks)
+					_, _ = fmt.Fprintf(out, "  Enrich %s:%s\n", id, wikiLinks)
 				} else {
 					wikiLinks := "\n\n"
 					for i, t := range validTerms {
@@ -388,9 +379,9 @@ func runSessionEndInner(cmd *cobra.Command, args []string) error {
 
 			if enriched > 0 {
 				if sessionEndDryRun {
-					fmt.Printf("\nConcept enrichment suggestions: %d motes\n", enriched)
+					_, _ = fmt.Fprintf(out, "\nConcept enrichment suggestions: %d motes\n", enriched)
 				} else {
-					fmt.Printf("\nEnriched %d motes with concept wiki-links\n", enriched)
+					_, _ = fmt.Fprintf(out, "\nEnriched %d motes with concept wiki-links\n", enriched)
 					// Rebuild index to update concept_ref edges
 					rebuildMotes, _ := mm.ReadAllParallel()
 					if rebuildMotes != nil {
@@ -426,11 +417,11 @@ func runSessionEndInner(cmd *cobra.Command, args []string) error {
 		}
 
 		if totalQueries > 0 {
-			fmt.Printf("Strata queries this session: %d queries across %d corpora\n",
+			_, _ = fmt.Fprintf(out, "Strata queries this session: %d queries across %d corpora\n",
 				totalQueries, len(corpusCounts))
 			for corpus, count := range corpusCounts {
 				if count >= 3 {
-					fmt.Printf("  %s queried %d times — consider if key insights should be motes\n",
+					_, _ = fmt.Fprintf(out, "  %s queried %d times — consider if key insights should be motes\n",
 						corpus, count)
 				}
 			}
@@ -458,11 +449,11 @@ func runSessionEndInner(cmd *cobra.Command, args []string) error {
 					parts = append(parts, fmt.Sprintf("%d %ss", c, t))
 				}
 			}
-			fmt.Printf("\nSession captured: %s\n", strings.Join(parts, ", "))
+			_, _ = fmt.Fprintf(out, "\nSession captured: %s\n", strings.Join(parts, ", "))
 			knowledge := typeCounts["decision"] + typeCounts["lesson"] + typeCounts["explore"]
 			tasks := typeCounts["task"]
 			if tasks > 0 && knowledge == 0 && tasks >= 3 {
-				fmt.Println("Tip: decisions and lessons age better than tasks.")
+				_, _ = fmt.Fprintln(out, "Tip: decisions and lessons age better than tasks.")
 			}
 			hadOutput = true
 		}

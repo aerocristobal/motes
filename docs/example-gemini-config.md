@@ -4,7 +4,7 @@ This shows a complete `~/.gemini/settings.json` with all motes hooks installed a
 
 Hooks and `context.fileName` are installed automatically by `mote onboard` when `~/.gemini/` is detected (or pass `--gemini` explicitly). You can also add them manually using the format below.
 
-> **Important:** Gemini CLI hook timeouts are in **milliseconds** (default 60000 = 60s), unlike Codex (seconds, default 600). The `mote session-end --hook` flush regularly takes 2–3 minutes on projects with many motes; without an explicit `timeout`, the SessionEnd hook will be killed mid-flight.
+> **Important:** Gemini CLI hook timeouts are in **milliseconds** (default 60000 = 60s), unlike Codex (seconds, default 600). `mote session-end --hook` only flushes the access batch and is fast, but the explicit `timeout` is kept as headroom.
 
 ---
 
@@ -84,7 +84,7 @@ The repo file is identical to the user-tier example above, except:
 |------|---------|
 | **SessionStart** | Primes context at session start with scored mote selection. Combined `startup\|resume\|clear` matcher covers all three Gemini session sources. |
 | **BeforeAgent** | Injects per-prompt context (active task progress, relevant motes). Gemini's analog of Claude's `UserPromptSubmit` — fires after the user submits a prompt but before the agent loop runs. |
-| **SessionEnd** | Flushes the access batch, creates a session summary mote, runs co-access linking, and updates the global quality ledger. Fires when the session ends (`exit`, `clear`) — semantically better aligned with mote's heavy session-end work than Claude's per-turn `Stop`. |
+| **SessionEnd** | Flushes the pending access batch and prints `{}`; it does not create a session summary or link motes. Fires when the session ends (`exit`, `clear`). Run `mote session-end` explicitly for the full routine. |
 
 ---
 
