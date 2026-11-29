@@ -887,10 +887,11 @@ func TestEnsureGeminiSettings_SkillsPathsArePreserved(t *testing.T) {
 	if err := ensureGeminiSettings(geminiDir, false); err != nil {
 		t.Fatalf("ensureGeminiSettings: %v", err)
 	}
-	data, _ := os.ReadFile(settingsPath)
-	count := strings.Count(string(data), `"mote prime --hook --mode=startup"`)
-	if count != 1 {
-		t.Errorf("mote-prime command should appear exactly once after re-install, got %d", count)
+	// The bare command is the pre-MOTE_AGENT_KIND install; it is replaced by
+	// the prefixed one, so exactly one prime hook runs (motes-Tdn7ywjubfmdm3f93).
+	got := geminiCommands(t, geminiDir)["SessionStart"]
+	if len(got) != 1 || got[0] != geminiAgentKindPrefix+"mote prime --hook --mode=startup" {
+		t.Errorf("want exactly one (prefixed) mote prime hook after re-install, got %q", got)
 	}
 }
 
