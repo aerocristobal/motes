@@ -186,12 +186,12 @@ Source: `cmd/mote/cmd_doctor.go::DoctorOutput`. The exit code is unchanged by `-
 | `summary.errors`, `summary.advisories`, `summary.total` | int | yes | |
 | `findings` | `[]object` | yes | Always an array — `[]` when clean, never `null`. |
 | `findings[].severity` | string | yes | `error` (integrity failure or a failed check/repair) or `advisory` (housekeeping). |
-| `findings[].category` | string | yes | e.g. `broken_link`, `circular_dep`, `orphaned_edge`, `stale`, `isolated`, `overloaded_tag`, `bloat`, `cross_project_ref`. Unknown categories are treated as `error`. |
+| `findings[].category` | string | yes | e.g. `broken_link`, `circular_dep`, `orphaned_edge`, `stale`, `isolated`, `overloaded_tag`, `bloat`, `cross_project_ref`, `retired_global_link`. Unknown categories are treated as `error`. |
 | `findings[].mote_id` | string | yes | Mote ID, `a->b` for edges, `tag:<name>`, or `-` when not mote-specific. |
 | `findings[].detail` | string | yes | Display text; do not match on it. |
 | `warnings` | `[]string` | yes | Graph-complexity and provider advisories (never affect exit code, not even with `--strict`). `[]` when none. |
 
-Severity by category: errors include `broken_link`, `circular_dep`, `orphaned_edge`, `unsafe_path`, `git_hook_drift`, `instruction_doc_drift`, `undocumented_json_shape`, `json_schema_doc_missing`; advisories are `stale`, `isolated`, `overloaded_tag`, `bloat`, `contradiction`, `deprecated_dep`, `test_mote`, `cross_project_ref`. `git_hook_fix`, `instruction_doc_fix` and `git_hook_check` (a repair or check that could not run) are errors too.
+Severity by category: errors include `broken_link`, `circular_dep`, `orphaned_edge`, `unsafe_path`, `git_hook_drift`, `instruction_doc_drift`, `undocumented_json_shape`, `json_schema_doc_missing`; advisories are `stale`, `isolated`, `overloaded_tag`, `bloat`, `contradiction`, `deprecated_dep`, `test_mote`, `cross_project_ref`, `retired_global_link`. `git_hook_fix`, `instruction_doc_fix` and `git_hook_check` (a repair or check that could not run) are errors too.
 
 ```bash
 MOTE_JSON_ENVELOPE=1 mote doctor --json | jq '.data.findings[] | select(.severity=="error")'

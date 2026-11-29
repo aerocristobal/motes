@@ -651,3 +651,70 @@ func TestDoctorExitCode_UnsafePathFails(t *testing.T) {
 		}
 	}
 }
+
+// A frontmatter link to a deprecated global mote (hidden from the loaded set
+// by the global intake filter) is an advisory, not a broken_link; a link to a
+// mote that does not exist at all is still broken.
+func TestDoctorChecks_RetiredGlobalLinkIsAdvisory(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("MOTE_GLOBAL_ROOT", "")
+
+	root := filepath.Join(t.TempDir(), ".memory")
+	if err := os.MkdirAll(filepath.Join(root, "nodes"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mm := core.NewMoteManager(root)
+	im := core.NewIndexManager(root)
+
+	local, err := mm.Create("task", "Local task", core.CreateOpts{Local: true, Quiet: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	retired, err := mm.Create("lesson", "Old lesson", core.CreateOpts{Quiet: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mm.Update(retired.ID, core.UpdateOpts{Status: core.StringPtr("deprecated")}); err != nil {
+		t.Fatal(err)
+	}
+	ghost := extractMotePrefix(local.ID) + "-Tnosuchmote"
+	if err := mm.Update(local.ID, core.UpdateOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	local, err = mm.Read(local.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	local.InformedBy = []string{retired.ID, ghost}
+	data, err := core.SerializeMote(local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := core.AtomicWrite(local.FilePath, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := im.Rebuild([]*core.Mote{local}); err != nil {
+		t.Fatal(err)
+	}
+	idx, _ := im.Load()
+	cfg, _ := core.LoadConfig(root)
+
+	var retiredN, brokenRetired, brokenGhost int
+	for _, iss := range runDoctorChecks(mm, im, idx, map[string]*core.Mote{local.ID: local}, cfg) {
+		switch {
+		case iss.Category == "retired_global_link" && strings.Contains(iss.Detail, retired.ID):
+			retiredN++
+		case iss.Category == "broken_link" && strings.Contains(iss.Detail, retired.ID):
+			brokenRetired++
+		case iss.Category == "broken_link" && strings.Contains(iss.Detail, ghost):
+			brokenGhost++
+		}
+	}
+	if retiredN != 1 || brokenRetired != 0 || brokenGhost != 1 {
+		t.Errorf("retired advisory=%d (want 1), broken retired=%d (want 0), broken ghost=%d (want 1)", retiredN, brokenRetired, brokenGhost)
+	}
+	if doctorSeverity("retired_global_link") != severityAdvisory {
+		t.Error("retired_global_link must be an advisory")
+	}
+}

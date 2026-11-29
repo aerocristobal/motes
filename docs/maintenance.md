@@ -136,6 +136,7 @@ Reported issue categories:
 | `circular_dep` | Circular dependency chain via `depends_on` links |
 | `bloat` | 15+ motes created in 30 days with zero deprecated |
 | `cross_project_ref` | Link references a mote in another project — advisory only, does not affect exit code |
+| `retired_global_link` | Link targets a global mote that exists but is deprecated, archived or a `context` mote (hidden by the global intake filter) — advisory only, not a `broken_link` |
 
 Structural advisories (printed after the issues table, don't affect exit code):
 - **High link density** — avg links/mote exceeds threshold (default: 8)
