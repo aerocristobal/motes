@@ -2,7 +2,7 @@
 
 **Source:** verified findings from the v0.4.47 technical assessment, cross-checked against commit `e221e08` (2026-11-29).
 **Format:** one BDD + TDD story per file (narrative, Gherkin, coverage, Three Amigos, TDD map, Go test scaffolds, test doubles, checklists, DoD, notes).
-**Workflow note:** like [`docs/backlog.md`](../../backlog.md), this is a recommendations backlog, not a tracker. When a story is picked up, plan it into motes with `/mote-plan`. Don't track execution status here.
+**Workflow note:** like [`docs/backlog.md`](../backlog.md), this is a recommendations backlog, not a tracker. When a story is picked up, plan it into motes with `/mote-plan`. Don't track execution status here.
 
 Every value tagged `[NEEDS CONFIRMATION]` is an assumption that a reviewer must approve or correct before the story enters a sprint.
 
