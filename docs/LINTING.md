@@ -1,14 +1,14 @@
 # Linting
 
 The motes repo runs `golangci-lint` in its pre-commit hook
-(`.githooks/pre-commit`). Pinned version: **`v2.10.1`**.
+(`.githooks/pre-commit`). Pinned version: **`v2.15.0`**.
 
 ## --new-from-rev=HEAD model
 
 The hook invokes:
 
 ```
-CGO_ENABLED=0 go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.10.1 \
+CGO_ENABLED=0 go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0 \
     run --new-from-rev=HEAD --fix
 ```
 
@@ -27,7 +27,7 @@ their own change.
 To see every lint warning in the repo (including pre-existing ones):
 
 ```bash
-CGO_ENABLED=0 go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.10.1 \
+CGO_ENABLED=0 go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0 \
     run ./...
 ```
 
@@ -42,6 +42,12 @@ single source of truth. If/when a `pre-commit`-framework config is
 added (STORY-BR-21), it must reference the same version. Drift
 between the two would let CI and local commits disagree about what
 counts as a lint violation.
+
+Bump the pin when you upgrade Go. An older golangci-lint cannot read
+newer toolchains' export data and fails in typecheck before linting
+anything (e.g. v2.10.1 under Go 1.27: `export data version 5 is greater
+than maximum supported version 2` on stdlib `embed`). Every commit
+touching Go files is then blocked.
 
 ## Why CGO_ENABLED=0
 
