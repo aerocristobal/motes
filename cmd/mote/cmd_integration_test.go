@@ -25,6 +25,14 @@ func setupIntegrationTest(t testing.TB) (string, func()) {
 	// with local motes for test simplicity. Tests for global routing test separately.
 	os.Setenv("MOTE_GLOBAL_ROOT", memDir)
 
+	// A fresh HOME per test: onboard/init write agent settings under it and
+	// prime reads them, so nothing carries between tests or reaches the
+	// developer's real home (TestMain already moved HOME off it). A HOME the
+	// test seeded itself before calling this helper (withFakeHome) is kept.
+	if os.Getenv("HOME") == packageHome {
+		t.Setenv("HOME", t.TempDir())
+	}
+
 	// Initialize config
 	cfg := core.DefaultConfig()
 	core.SaveConfig(memDir, cfg)
