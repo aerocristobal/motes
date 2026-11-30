@@ -237,7 +237,7 @@ func (gi *GeminiInvoker) invoke(prompt string) (InvokeResult, error) {
 		if detail == "" {
 			detail = string(respBody)
 		}
-		return InvokeResult{}, fmt.Errorf("gemini HTTP %d: %s", resp.StatusCode, detail)
+		return InvokeResult{}, &HTTPStatusError{Provider: "gemini", Status: resp.StatusCode, Detail: detail}
 	}
 
 	var parsed geminiResponse
