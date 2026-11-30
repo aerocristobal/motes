@@ -92,8 +92,13 @@ func (e *HTTPStatusError) Error() string {
 	return fmt.Sprintf("%s HTTP %d: %s", e.Provider, e.Status, e.Detail)
 }
 
-// isTransientStatus reports whether an HTTP status is worth retrying.
+// isTransientStatus reports whether an HTTP status is worth retrying. 501, 505
+// and 511 are permanent server-side refusals, so they are not retried.
 func isTransientStatus(status int) bool {
+	switch status {
+	case 501, 505, 511:
+		return false
+	}
 	return status == 408 || status == 429 || status >= 500
 }
 

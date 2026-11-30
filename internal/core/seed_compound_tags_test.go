@@ -111,12 +111,12 @@ func TestMatchedTags_ExcludesNonTagWords(t *testing.T) {
 	}
 }
 
-// A compound present in both query and target counts once, like a plain word;
-// its parts are not credited on top.
+// A compound present in both query and target is credited once per part (not
+// compound plus parts), so it never scores below matching the parts separately.
 func TestKeywordOverlap_CompoundCountsOnce(t *testing.T) {
 	q := extractKeywords("session-end")
-	if got := keywordOverlap(q, extractKeywords("session-end")); got != 1 {
-		t.Fatalf("keywordOverlap compound = %d, want 1", got)
+	if got := keywordOverlap(q, extractKeywords("session-end")); got != 2 {
+		t.Fatalf("keywordOverlap compound = %d, want 2", got)
 	}
 	if got := keywordOverlap(extractKeywords("flush"), extractKeywords("flush")); got != 1 {
 		t.Fatalf("keywordOverlap plain = %d, want 1", got)
@@ -129,8 +129,8 @@ func TestKeywordOverlap_CompoundCountsOnce(t *testing.T) {
 
 func TestTagOverlap_CompoundCountsOnce(t *testing.T) {
 	q := extractKeywords("session-end")
-	if got := tagOverlap(q, []string{"session-end"}); got != 1 {
-		t.Fatalf("tagOverlap compound = %d, want 1", got)
+	if got := tagOverlap(q, []string{"session-end"}); got != 2 {
+		t.Fatalf("tagOverlap compound = %d, want 2", got)
 	}
 	if got := tagOverlap(q, []string{"session", "end"}); got != 2 {
 		t.Fatalf("tagOverlap parts only = %d, want 2", got)
