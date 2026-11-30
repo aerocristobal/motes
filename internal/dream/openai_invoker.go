@@ -169,7 +169,7 @@ func (oi *OpenAIInvoker) invoke(prompt string) (InvokeResult, error) {
 		if detail == "" {
 			detail = string(respBody)
 		}
-		return InvokeResult{}, fmt.Errorf("openai HTTP %d: %s", resp.StatusCode, detail)
+		return InvokeResult{}, &HTTPStatusError{Provider: "openai", Status: resp.StatusCode, Detail: detail}
 	}
 
 	var parsed openAIChatResponse

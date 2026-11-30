@@ -421,7 +421,7 @@ make clean         # Remove binary
 
 After cloning, run `make install-hooks` (or `make install`) to wire the staged-only Go pre-commit hook. See [docs/LINTING.md](docs/LINTING.md) for the `--new-from-rev=HEAD` model and how to inspect the baseline.
 
-`make test` delegates to `bash scripts/test.sh`, the canonical test invocation. The wrapper reads `.test-skip` at the repo root (each entry must carry a `# mote-<id>` rationale or the wrapper exits 2 before `go test` runs), applies a 5-minute default timeout (override with `TEST_TIMEOUT=10m`), and maps `TEST_VERBOSE=1` to `go test -v` and `TEST_RUN=TestX` to `-run TestX`. After the run completes, it lists real tests via `go test -list` and prints `WARNING: .test-skip entry <name> matched 0 tests` on stderr for stale entries without changing the exit code. Use the wrapper directly (`bash scripts/test.sh` or `TEST_RUN=TestScoreEngine bash scripts/test.sh`) so the skip list and timeout match CI.
+`make test` delegates to `bash scripts/test.sh`, the canonical test invocation. The wrapper reads `.test-skip` at the repo root (each entry must carry a `# mote-<id>` rationale or the wrapper exits 2 before `go test` runs), applies a 5-minute default timeout (override with `TEST_TIMEOUT=10m`), and maps `TEST_VERBOSE=1` to `go test -v`, `TEST_RUN=TestX` to `-run TestX`, and `TEST_RACE=1` to `-race` (needs cgo; CI runs it in the `test-race` job). After the run completes, it lists real tests via `go test -list` and prints `WARNING: .test-skip entry <name> matched 0 tests` on stderr for stale entries without changing the exit code. Use the wrapper directly (`bash scripts/test.sh` or `TEST_RUN=TestScoreEngine bash scripts/test.sh`) so the skip list and timeout match CI.
 
 ## Performance Benchmarks
 

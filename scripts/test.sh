@@ -20,6 +20,7 @@
 #   TEST_TIMEOUT  override the default 5m (passed as `-timeout=<value>`)
 #   TEST_VERBOSE  =1 adds `-v`
 #   TEST_RUN      regex passed as `-run <value>`
+#   TEST_RACE     =1 adds `-race` (requires cgo / a C compiler)
 #
 # Contract:
 #   - stdout / stderr from `go test` are forwarded unmodified.
@@ -38,6 +39,9 @@ skip_file="${repo_root}/.test-skip"
 args=( "test" "-timeout=${default_timeout}" )
 if [ "${TEST_VERBOSE:-}" = "1" ]; then
     args+=( "-v" )
+fi
+if [ "${TEST_RACE:-}" = "1" ]; then
+    args+=( "-race" )
 fi
 if [ -n "${TEST_RUN:-}" ]; then
     args+=( "-run" "${TEST_RUN}" )

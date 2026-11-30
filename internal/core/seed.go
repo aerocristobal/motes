@@ -307,16 +307,11 @@ func (ss *SeedSelector) topN(candidates map[string]float64, n int) []*Mote {
 }
 
 func tagOverlap(keywords, tags []string) int {
-	count := 0
-	for _, kw := range keywords {
-		for _, tag := range tags {
-			if strings.EqualFold(kw, tag) {
-				count++
-				break
-			}
-		}
+	lower := make(map[string]bool, len(tags))
+	for _, tag := range tags {
+		lower[strings.ToLower(tag)] = true
 	}
-	return count
+	return countOverlap(keywords, func(kw string) bool { return lower[strings.ToLower(kw)] })
 }
 
 func keywordOverlap(query, target []string) int {
@@ -324,9 +319,35 @@ func keywordOverlap(query, target []string) int {
 	for _, t := range target {
 		targetSet[t] = true
 	}
+	return countOverlap(query, func(kw string) bool { return targetSet[kw] })
+}
+
+// countOverlap counts keywords for which match is true. extractKeywords emits a
+// compound ("session-end") plus its parts ("session", "end"). A matched
+// compound is credited once per usable part (at least 1) and its parts are not
+// credited again on top, so an exact compound match never scores below matching
+// the parts separately, and no longer scores above it. Parts still count on
+// their own when the compound itself missed.
+func countOverlap(keywords []string, match func(string) bool) int {
+	covered := make(map[string]bool)
 	count := 0
-	for _, q := range query {
-		if targetSet[q] {
+	for _, kw := range keywords {
+		if !isCompoundToken(kw) || !match(kw) {
+			continue
+		}
+		usable := 0
+		for _, part := range strings.FieldsFunc(kw, func(r rune) bool {
+			return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+		}) {
+			covered[part] = true
+			if len(part) >= 2 && !stopWords[part] {
+				usable++
+			}
+		}
+		count += max(usable, 1)
+	}
+	for _, kw := range keywords {
+		if !isCompoundToken(kw) && match(kw) && !covered[kw] {
 			count++
 		}
 	}

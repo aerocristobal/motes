@@ -2,6 +2,8 @@
 package dream
 
 import (
+	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 	"time"
@@ -78,7 +80,33 @@ var rateLimitMarkers = []string{"429", "rate limit", "rate_limit"}
 // Includes Gemini safety/recitation blocks — retrying won't change the verdict.
 var permanentIndicators = []string{"gemini response blocked"}
 
+// HTTPStatusError is returned by HTTP-based invokers on a non-2xx response.
+// Error() preserves the historical "<provider> HTTP <status>: <detail>" text.
+type HTTPStatusError struct {
+	Provider string
+	Status   int
+	Detail   string
+}
+
+func (e *HTTPStatusError) Error() string {
+	return fmt.Sprintf("%s HTTP %d: %s", e.Provider, e.Status, e.Detail)
+}
+
+// isTransientStatus reports whether an HTTP status is worth retrying. 501, 505
+// and 511 are permanent server-side refusals, so they are not retried.
+func isTransientStatus(status int) bool {
+	switch status {
+	case 501, 505, 511:
+		return false
+	}
+	return status == 408 || status == 429 || status >= 500
+}
+
 // IsTransientError returns true if the error looks like a transient API failure.
+//
+// A typed *HTTPStatusError (found via errors.As) is decided by its status
+// alone: 408, 429 and 5xx are transient, anything else is not. Untyped errors
+// (CLI invokers, network errors) fall back to message-text classification:
 //
 // Ordering: a definitive permanent verdict ("gemini response blocked") wins
 // first, since its message can embed arbitrary text; then transient signals
@@ -88,6 +116,10 @@ var permanentIndicators = []string{"gemini response blocked"}
 // (429, "rate limit", "rate_limit"), so "400: invalid value for timeout" is
 // not retried.
 func IsTransientError(err error) bool {
+	var he *HTTPStatusError
+	if errors.As(err, &he) {
+		return isTransientStatus(he.Status)
+	}
 	msg := strings.ToLower(err.Error())
 	for _, ind := range permanentIndicators {
 		if strings.Contains(msg, ind) {

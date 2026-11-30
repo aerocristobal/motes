@@ -28,7 +28,7 @@ new_sandbox() {
     SANDBOX="$(mktemp -d)"
     export SANDBOX
     # Reset shared state.
-    unset FIXTURE_TESTS TEST_VERBOSE TEST_RUN TEST_TIMEOUT
+    unset FIXTURE_TESTS TEST_VERBOSE TEST_RUN TEST_TIMEOUT TEST_RACE
 }
 
 cleanup_sandbox() {
@@ -169,6 +169,28 @@ test_TEST_RUN_maps_to_run() {
         || fail "TEST_RUN not mapped"
 }
 
+test_TEST_RACE_maps_to_race() {
+    new_sandbox
+    install_go_test_stub
+    export FIXTURE_TESTS="TestOne"
+    cd "$SANDBOX"
+    TEST_RACE=1 bash "$SCRIPT_UNDER_TEST" >/dev/null 2>&1
+    grep -qF -- " -race " "$SANDBOX/last_go_args" \
+        || grep -qE -- " -race$" "$SANDBOX/last_go_args" \
+        || fail "TEST_RACE=1 did not add -race"
+}
+
+test_no_TEST_RACE_omits_race() {
+    new_sandbox
+    install_go_test_stub
+    export FIXTURE_TESTS="TestOne"
+    cd "$SANDBOX"
+    bash "$SCRIPT_UNDER_TEST" >/dev/null 2>&1
+    if grep -qF -- "-race" "$SANDBOX/last_go_args"; then
+        fail "-race present without TEST_RACE=1"
+    fi
+}
+
 test_TEST_TIMEOUT_overrides_default() {
     new_sandbox
     install_go_test_stub
@@ -293,6 +315,8 @@ run test_two_skip_entries_combine_into_alternation
 run test_skip_file_tolerates_comments_and_blanks
 run test_TEST_VERBOSE_maps_to_v
 run test_TEST_RUN_maps_to_run
+run test_TEST_RACE_maps_to_race
+run test_no_TEST_RACE_omits_race
 run test_TEST_TIMEOUT_overrides_default
 run test_stale_skip_entry_warns_but_does_not_fail
 run test_skip_entry_without_rationale_exits_2
