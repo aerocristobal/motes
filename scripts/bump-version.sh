@@ -221,7 +221,8 @@ trap - ERR
 
 if [ "$do_commit" -eq 1 ]; then
     git_files=("internal/version/version.go" "docs/version-history.md")
-    for rel in "${rewritten_manifests[@]}"; do
+    # The +expansion keeps bash 3.2 (macOS) from failing on an empty array.
+    for rel in ${rewritten_manifests[@]+"${rewritten_manifests[@]}"}; do
         git_files+=("${rel}")
     done
     git -C "$repo_root" add "${git_files[@]}"

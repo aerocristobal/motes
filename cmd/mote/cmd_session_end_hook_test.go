@@ -19,13 +19,15 @@ import (
 )
 
 // hookBudget is the latency budget for the hook on a 1000-mote project with
-// 50 pending reads. The race detector slows everything by an order of
-// magnitude, so only a -race build gets the relaxed budget.
+// 50 pending reads. Shared CI runners measure about 60-70ms, so the budget
+// leaves roughly double that and still catches a slowdown of several times.
+// The race detector slows everything by an order of magnitude, so only a -race
+// build gets the larger budget.
 func hookBudget() time.Duration {
 	if raceDetectorEnabled {
 		return 500 * time.Millisecond
 	}
-	return 50 * time.Millisecond
+	return 150 * time.Millisecond
 }
 
 // createLocalMotes creates n local task motes and returns their IDs.

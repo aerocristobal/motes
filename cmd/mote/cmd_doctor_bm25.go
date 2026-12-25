@@ -39,11 +39,19 @@ func runDoctorBM25Advisories() []string {
 	}
 	if root, err := findMemoryRoot(); err == nil {
 		p := filepath.Join(root, "config.yaml")
-		if len(files) == 0 || filepath.Clean(files[0]) != filepath.Clean(p) {
+		if len(files) == 0 || !sameFile(files[0], p) {
 			files = append(files, p)
 		}
 	}
 	return bm25OverrideAdvisories(files)
+}
+
+// sameFile reports whether two paths name one existing file, even when one
+// goes through a symlink (macOS /var -> /private/var).
+func sameFile(a, b string) bool {
+	ai, errA := os.Stat(a)
+	bi, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(ai, bi)
 }
 
 // globalConfigPath returns the global config.yaml path without the side
