@@ -36,6 +36,18 @@ func createAtomicTemp(path string, perm os.FileMode) (*os.File, error) {
 // concurrent writers never share it; the last rename wins with one complete version.
 // The temp file is removed on any failure.
 func AtomicWrite(path string, data []byte, perm os.FileMode) error {
+	return atomicWrite(path, data, perm, (*os.File).Sync)
+}
+
+// atomicWriteRelaxed is AtomicWrite with relaxedSync, for the access-metadata
+// rewrites of a flush, which run inside a per-turn hook. It is still atomic for
+// readers and across process crashes. On macOS a power cut can, rarely, lose or
+// damage the file being rewritten.
+func atomicWriteRelaxed(path string, data []byte, perm os.FileMode) error {
+	return atomicWrite(path, data, perm, relaxedSync)
+}
+
+func atomicWrite(path string, data []byte, perm os.FileMode, sync func(*os.File) error) error {
 	f, err := createAtomicTemp(path, perm)
 	if err != nil {
 		return fmt.Errorf("atomic write %s: %w", path, err)
@@ -45,7 +57,7 @@ func AtomicWrite(path string, data []byte, perm os.FileMode) error {
 	// Each step runs only if the previous succeeded; os errors name the failing op.
 	_, err = f.Write(data)
 	if err == nil {
-		err = f.Sync()
+		err = sync(f)
 	}
 	if err == nil {
 		err = f.Close()

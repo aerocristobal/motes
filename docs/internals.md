@@ -84,6 +84,14 @@ An index at the current version is used as-is and not rewritten.
 
 Separately, `core.LoadConfig` migrates old-scale BM25 thresholds on load (`internal/core/config_migrate.go`): in each `config.yaml` layer, the three `min_score` keys that exactly equal their pre-BM25-001 defaults are rewritten in place to the new defaults (minimal byte edit, idempotent, write failures only warn).
 
+## Write durability
+
+`core.AtomicWrite` writes a temp file, syncs it and renames it over the target.
+The one exception to the full sync is the access-count rewrite in a flush, which
+runs in the per-turn hook: on macOS it uses a plain `fsync(2)` instead of
+`F_FULLFSYNC` (about 6 ms per file). A power cut there can, rarely, lose or
+damage the mote being rewritten. Other platforms sync fully.
+
 ## Lock hierarchy
 
 All locks are `flock(2)` advisory locks on `.lock` files (`internal/core/filelock.go`). `flock` is per open file description, so a process that locks the same file twice through two opens deadlocks against itself: never nest a lock on the same file (for example, a holder of the ops lock must not call `LinkLocked`, which takes ops again). Acquire in this order and never go backwards:

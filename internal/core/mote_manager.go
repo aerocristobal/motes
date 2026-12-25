@@ -1653,7 +1653,7 @@ func (mm *MoteManager) applyAccessLocked(moteID string, last time.Time, n int) (
 		fmt.Fprintf(os.Stderr, "warning: flush batch: serialize %s: %v\n", moteID, err)
 		return false, nil
 	}
-	if err := AtomicWrite(filePath, out, 0644); err != nil {
+	if err := atomicWriteRelaxed(filePath, out, 0644); err != nil {
 		return false, err
 	}
 	return true, nil
