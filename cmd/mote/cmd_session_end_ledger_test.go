@@ -125,7 +125,9 @@ func TestSessionEndDetach_SpawnsChildAndPrintsEmptyJSON(t *testing.T) {
 	if buf.String() != "{}\n" {
 		t.Errorf("output = %q, want {}", buf.String())
 	}
-	if len(*calls) != 1 || (*calls)[0] != root {
+	// The spawned root comes from the working directory, which resolves
+	// symlinks (macOS /var -> /private/var), so compare files, not strings.
+	if len(*calls) != 1 || !sameFile((*calls)[0], root) {
 		t.Errorf("spawn calls = %v, want one for %s", *calls, root)
 	}
 	if time.Since(start) > time.Second {
