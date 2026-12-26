@@ -18,7 +18,7 @@ import (
 
 // PromptVersion identifies the task prompts and schemas. Change it whenever
 // either changes: it keys the verdict cache and labels telemetry.
-const PromptVersion = "task-v3"
+const PromptVersion = "task-v4"
 
 // Task names.
 const (
@@ -44,6 +44,7 @@ const (
 	taskBodyWords  = 180
 	maxActionRunes = 120
 	maxVocabTags   = 60
+	maxNewTags     = 2
 )
 
 const taskSystem = "You maintain a developer knowledge base. Judge only what the notes say. Answer with one JSON object."
@@ -108,17 +109,17 @@ Write the single action a developer should take because of this note: one impera
 	}
 }
 
-// TagRequest asks for the note's tags, chosen only from vocab.
+// TagRequest asks which tags from vocab name the note's subject. An empty
+// answer is allowed: a model made to choose pads with whatever is popular.
 func TagRequest(m *core.Mote, vocab []string) StructuredRequest {
 	enum, _ := json.Marshal(vocab)
 	return StructuredRequest{
 		System: taskSystem,
-		Prompt: noteText("NOTE", m, taskBodyWords) + "\n\nCurrent tags: " + strings.Join(m.Tags, ", ") +
-			"\nAllowed tags: " + strings.Join(vocab, ", ") + `
+		Prompt: noteText("NOTE", m, taskBodyWords) + "\n\nAllowed tags: " + strings.Join(vocab, ", ") + `
 
-Choose 1 to 5 allowed tags that describe what this note is about. Keep a current tag if it fits.`,
+Pick the allowed tags that name the main subject of this note: the technology, component or problem it is about. Pick only what the note itself is about, not things it merely mentions or its kind of note. One tag is usually enough; at most 2. Answer with an empty list if none fits.`,
 		Schema: json.RawMessage(`{"type":"object","properties":{"tags":{"type":"array","items":{"type":"string","enum":` + string(enum) +
-			`},"minItems":1,"maxItems":5}},"required":["tags"],"additionalProperties":false}`),
+			`},"maxItems":2}},"required":["tags"],"additionalProperties":false}`),
 		MaxTokens: 100,
 	}
 }
@@ -292,18 +293,26 @@ func checkAction(a string) (string, bool) {
 	return a, a != "" && utf8.RuneCountInString(a) <= maxActionRunes && !strings.Contains(a, "\n")
 }
 
-// checkTags keeps allowed, distinct tags. changed reports a different set.
+// checkTags adds up to maxNewTags allowed tags to the current ones. It never
+// removes one: the model sees too little to judge what a tag is there for.
 func checkTags(got, current, vocab []string) (tags []string, changed bool) {
+	tags = slices.Clone(current)
 	for _, t := range got {
-		if slices.Contains(vocab, t) && !slices.Contains(tags, t) {
+		if len(tags)-len(current) < maxNewTags && slices.Contains(vocab, t) && !slices.Contains(tags, t) {
 			tags = append(tags, t)
 		}
 	}
-	return tags, len(tags) > 0 && !sameTagSet(tags, current)
+	return tags, len(tags) > len(current)
 }
 
-// tagVocabulary is the most used tags plus the note's own.
-func tagVocabulary(stats map[string]int, own []string) []string {
+// needsTags reports whether no other note shares any of the note's tags. A note
+// with one shared tag is already connected, and suggestions for it are noise.
+func needsTags(m *core.Mote, stats map[string]int) bool {
+	return !slices.ContainsFunc(m.Tags, func(t string) bool { return stats[t] > 1 })
+}
+
+// tagVocabulary is the most used tags that more than one note carries.
+func tagVocabulary(stats map[string]int) []string {
 	var tags []string
 	for t, n := range stats {
 		if n > 1 {
@@ -316,13 +325,7 @@ func tagVocabulary(stats map[string]int, own []string) []string {
 		}
 		return tags[i] < tags[j]
 	})
-	tags = tags[:min(len(tags), maxVocabTags)]
-	for _, t := range own {
-		if !slices.Contains(tags, t) {
-			tags = append(tags, t)
-		}
-	}
-	return tags
+	return tags[:min(len(tags), maxVocabTags)]
 }
 
 // taskPairs merges the scan's pair lists, taking from each in turn so that a

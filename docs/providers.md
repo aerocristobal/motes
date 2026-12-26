@@ -78,6 +78,9 @@ The `local` backend uses the **task approach**: one small schema-constrained
 question per candidate (pair relation, action line, tags), with a verdict cache
 and a check that quoted evidence really appears in a note.
 
+Tags are asked about only for notes that share no tag with any other note. The
+answer can add up to 2 tags already in use, or none; it never removes a tag.
+
 ### Your own server (oMLX, Ollama, vLLM, llama.cpp)
 
 Any OpenAI-compatible server works through the `openai` backend. `auth` is
@@ -177,6 +180,18 @@ writer:
 
 The `task-v3` wording was chosen on the eval pairs and seven reviewed real
 pairs, so treat these scores as optimistic.
+
+**Changes in `task-v4`** (tags only):
+
+- In a review of real proposals, 18 of 20 tag changes were rejected: the model
+  filled its 5 slots with popular tags and replaced good ones. The new rules are
+  above. On the same notes the run now asks no tag questions, since each already
+  shares a tag.
+- Full Qwen3.5-4B eval: tag precision 98%, recall 59% (the cases want 3 tags and
+  only 2 may be added). Links and action lines were unchanged: 97% precision,
+  63% recall, 23/30. Writer cases were not rerun.
+- The eval's distractor tags are clearly unrelated, so it does not show this
+  kind of noise. Judge tag quality from review decisions.
 
 - Inkling: 172 calls, none failed, all valid JSON, no fallbacks. Most of its
   errors are between `none` and `relates_to`.

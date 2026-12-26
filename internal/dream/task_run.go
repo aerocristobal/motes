@@ -221,10 +221,10 @@ func (do *DreamOrchestrator) buildQuestions(sr *ScanResult, limits core.TaskConf
 		}
 	}
 
-	// Notes with few tags, or a tag nothing else uses, are the ones worth asking about.
+	// Only notes that no tag connects to another are worth asking about.
 	var weak []*core.Mote
 	for _, m := range byID {
-		if m.Status == "active" && (len(m.Tags) < 2 || slices.ContainsFunc(m.Tags, func(t string) bool { return tagStats[t] == 1 })) {
+		if m.Status == "active" && needsTags(m, tagStats) {
 			weak = append(weak, m)
 		}
 	}
@@ -234,8 +234,8 @@ func (do *DreamOrchestrator) buildQuestions(sr *ScanResult, limits core.TaskConf
 		}
 		return weak[i].ID < weak[j].ID
 	})
+	vocab := tagVocabulary(tagStats)
 	for _, m := range weak[:min(len(weak), maxTags)] {
-		vocab := tagVocabulary(tagStats, m.Tags)
 		if len(vocab) > 1 {
 			others = append(others, question{task: TaskTags, ids: []string{m.ID}, req: TagRequest(m, vocab), vocab: vocab})
 		}
@@ -328,7 +328,7 @@ func (do *DreamOrchestrator) taskVisions(tr *taskRun, sr *ScanResult) ([]Vision,
 				skip(a, RelNone, DispositionNone, strings.Join(tags, ", "))
 				continue
 			}
-			why := fmt.Sprintf("tags %v become %v", m.Tags, tags)
+			why := fmt.Sprintf("add tags %v", tags[len(m.Tags):])
 			propose(a, "tags", false, strings.Join(tags, ", "), Vision{Type: "tag_refinement", Action: "split_tag", SourceMotes: a.ids, Tags: tags, Rationale: why, Severity: "low"})
 		}
 	}
