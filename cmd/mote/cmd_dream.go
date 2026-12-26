@@ -4,9 +4,12 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
+	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 	"motes/internal/core"
@@ -36,6 +39,11 @@ var (
 	dreamLens          bool
 	dreamProject       string
 	dreamLast          int
+	dreamAudit         int
+	dreamShadow        string
+	dreamEval          string
+	dreamEvalModel     string
+	dreamEvalLimit     int
 )
 
 func init() {
@@ -50,6 +58,11 @@ func init() {
 	dreamCmd.Flags().BoolVar(&dreamLens, "lens", false, "Show per-lens vision breakdown (use with --quality)")
 	dreamCmd.Flags().StringVar(&dreamProject, "project", "", "Filter quality/compare output by project name")
 	dreamCmd.Flags().IntVar(&dreamLast, "last", 0, "Limit quality output to last N entries")
+	dreamCmd.Flags().IntVar(&dreamAudit, "audit", 0, "Blind-judge N random verdicts to measure model quality")
+	dreamCmd.Flags().StringVar(&dreamShadow, "shadow", "", "Also ask a challenger model ([backend:]model); apply nothing")
+	dreamCmd.Flags().StringVar(&dreamEval, "eval", "", "Score the configured model on the eval set in this directory")
+	dreamCmd.Flags().StringVar(&dreamEvalModel, "eval-model", "", "With --eval: score [backend:]model in place of the configured one")
+	dreamCmd.Flags().IntVar(&dreamEvalLimit, "eval-limit", 0, "With --eval: use only the first N cases of each kind")
 	rootCmd.AddCommand(dreamCmd)
 }
 
@@ -60,6 +73,16 @@ func runDream(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
+	if dreamEval != "" {
+		return runDreamEval(cfg)
+	}
+	if dreamAudit > 0 {
+		n, err := dream.Audit(root, core.NewMoteManager(root), dreamAudit, os.Stdin, os.Stdout)
+		if err == nil {
+			fmt.Printf("\nJudged %d verdicts. See: mote dream --compare\n", n)
+		}
+		return err
+	}
 	if dreamStats {
 		return runDreamStats(root)
 	}
@@ -116,11 +139,25 @@ func runDream(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return fmt.Errorf("dream orchestrator: %w", err)
 	}
+	defer orch.Close()
 	orch.SetMoteLoader(func() ([]*core.Mote, error) {
 		return readAllWithGlobal(mm)
 	})
 	if dreamStructuredLog {
 		orch.SetLogger(dream.NewDreamLogger(os.Stderr, true))
+	}
+	if dreamShadow != "" {
+		challenger, err := dream.NewInvoker(challengerEntry(cfg.Dream.Provider.Batch, dreamShadow), cfg.Dream.Provider.RateLimitRPM)
+		if err != nil {
+			return fmt.Errorf("challenger: %w", err)
+		}
+		defer closeIfCloser(challenger)
+		n, err := orch.Shadow(challenger)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("Recorded %d shadow answers; nothing was applied. Judge them: mote dream --audit 20\n", n)
+		return nil
 	}
 	result, err := orch.Run(dreamDryRun)
 	if err != nil {
@@ -131,7 +168,11 @@ func runDream(cmd *cobra.Command, args []string) error {
 	case "clean":
 		fmt.Println("Nothing to do. Nebula is clean.")
 	case "dry-run":
-		fmt.Printf("\nDry run complete. Would create %d batches.\n", result.Batches)
+		if dream.Approach(cfg.Dream) == "task" {
+			fmt.Println("\nDry run complete.")
+		} else {
+			fmt.Printf("\nDry run complete. Would create %d batches.\n", result.Batches)
+		}
 	case "complete":
 		fmt.Printf("\nDream cycle complete: %d batches, %d visions (~$%.4f estimated).\n", result.Batches, result.Visions, result.EstimatedCost)
 		if result.Visions > 0 {
@@ -182,7 +223,107 @@ func runDreamReview(root string, cfg *core.Config) error {
 	return nil
 }
 
+// challengerEntry parses "[backend:]model". Without a backend it keeps the
+// configured one, so "qwen3.5-2b" or "openai:my-model" both work.
+func challengerEntry(base core.ProviderEntry, spec string) core.ProviderEntry {
+	backend, model, found := strings.Cut(spec, ":")
+	if !found || !slices.Contains(core.ValidProviderBackends, backend) {
+		base.Model = spec
+		return base
+	}
+	if backend != base.Backend {
+		base = core.ProviderEntry{Backend: backend}
+		if backend != "local" {
+			base.Auth = "oauth"
+		}
+	}
+	base.Model = model
+	return base
+}
+
+func closeIfCloser(v any) {
+	if c, ok := v.(io.Closer); ok {
+		_ = c.Close()
+	}
+}
+
+func runDreamEval(cfg *core.Config) error {
+	entry := cfg.Dream.Provider.Batch
+	if dreamEvalModel != "" {
+		entry = challengerEntry(entry, dreamEvalModel)
+	}
+	inv, err := dream.NewInvoker(entry, cfg.Dream.Provider.RateLimitRPM)
+	if err != nil {
+		return err
+	}
+	defer closeIfCloser(inv)
+	var writer dream.Invoker
+	if w := cfg.Dream.Provider.Writer; w != nil {
+		if writer, err = dream.NewInvoker(*w, cfg.Dream.Provider.RateLimitRPM); err != nil {
+			return fmt.Errorf("writer: %w", err)
+		}
+		defer closeIfCloser(writer)
+	}
+	report, err := dream.RunEval(dreamEval, inv, writer, dreamEvalLimit, os.Stderr)
+	if err != nil {
+		return err
+	}
+	if dreamJSON {
+		return json.NewEncoder(os.Stdout).Encode(report)
+	}
+	report.Print(os.Stdout)
+	return nil
+}
+
+func printModelComparison(project string, since, until time.Time) {
+	stats := dream.CompareModels(project, since, until)
+	if len(stats) == 0 {
+		fmt.Println("No telemetry yet. Run 'mote dream', then judge with --review or --audit.")
+		return
+	}
+	fmt.Printf("%-26s %-18s %4s %6s %14s %8s %6s %8s %8s %9s\n",
+		"Model", "Approach", "Runs", "Judged", "Precision 95%", "Accept", "JSON", "s/call", "s/run", "Peak mem")
+	enough := 0
+	for _, s := range stats {
+		lo, hi := s.Interval()
+		precision, accept, valid, perCall, perRun, mem := "-", "-", "-", "-", "-", "-"
+		if s.Judged() > 0 {
+			precision = fmt.Sprintf("%.0f%% (%.0f-%.0f)", 100*float64(s.Correct)/float64(s.Judged()), 100*lo, 100*hi)
+		}
+		if s.Reviewed > 0 {
+			accept = fmt.Sprintf("%d/%d", s.Accepted, s.Reviewed)
+		}
+		if s.Calls > 0 {
+			valid = fmt.Sprintf("%.0f%%", 100*float64(s.ValidJSON)/float64(s.Calls))
+			perCall = fmt.Sprintf("%.1f", float64(s.LatencyMs)/1000/float64(s.Calls))
+		}
+		if s.Runs > 0 {
+			perRun = fmt.Sprintf("%.0f", s.DurationS/float64(s.Runs))
+		}
+		if s.PeakRSSBytes > 0 {
+			mem = fmt.Sprintf("%.1f GB", float64(s.PeakRSSBytes)/1e9)
+		}
+		fmt.Printf("%-26s %-18s %4d %6d %14s %8s %6s %8s %8s %9s\n",
+			s.Model, s.Approach, s.Runs, s.Judged(), precision, accept, valid, perCall, perRun, mem)
+		if s.Reverted+s.Persisted > 0 {
+			fmt.Printf("  applied changes: %d kept, %d reverted, %d used together\n", s.Persisted, s.Reverted, s.CoUsed)
+		}
+		if s.Judged() >= dream.MinJudged {
+			enough++
+		}
+	}
+	if enough < 2 {
+		fmt.Printf("\nNo winner yet: two models need %d judged verdicts each.\n", dream.MinJudged)
+	}
+}
+
 func runDreamQuality(project string, last int, showLens bool) error {
+	for _, month := range dream.TelemetryMonths(project) {
+		fmt.Printf("\n%s\n", month.Format("January 2006"))
+		printModelComparison(project, month, month.AddDate(0, 1, 0))
+	}
+	fmt.Println()
+
 	entries, err := dream.ReadQualityLedger()
 	if err != nil {
 		return fmt.Errorf("read quality ledger: %w", err)
@@ -260,6 +401,11 @@ func runDreamQuality(project string, last int, showLens bool) error {
 }
 
 func runDreamCompare(project string) error {
+	fmt.Println("Models (judged by review and audit)")
+	fmt.Println("===================================")
+	printModelComparison(project, time.Time{}, time.Time{})
+	fmt.Println()
+
 	entries, err := dream.ReadQualityLedger()
 	if err != nil {
 		return fmt.Errorf("read quality ledger: %w", err)

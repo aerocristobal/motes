@@ -22,21 +22,30 @@ type modelRates struct {
 // present. The current entries are non-overlapping aside from the
 // gemini-2.5-{flash,pro} pair, which discriminate on the trailing word.
 //
-// Pricing constants are sourced from each vendor's public pricing page on
-// 2026-04-25. Update both the value and the date when refreshing.
+// Anthropic rates are from platform.claude.com/docs/en/about-claude/pricing
+// (2026-12-25), OpenAI and Gemini rates from their pricing pages (2026-04-25).
+// Update both the value and the date when refreshing.
 var pricingTable = []struct {
 	substring string
 	rates     modelRates
 }{
-	// Anthropic — anthropic.com/pricing (2026-04-25)
-	{"claude-opus", modelRates{15.0, 75.0}},
-	{"claude-sonnet", modelRates{3.0, 15.0}},
-	// OpenAI — openai.com/api/pricing (2026-04-25)
+	{"claude-fable-5-2", modelRates{8.0, 40.0}},
+	{"claude-fable", modelRates{10.0, 50.0}},
+	{"claude-opus-5-5", modelRates{4.0, 20.0}},
+	{"claude-opus-5-6", modelRates{4.0, 20.0}},
+	{"claude-opus-4-1", modelRates{15.0, 75.0}},
+	{"claude-opus-4-2025", modelRates{15.0, 75.0}},
+	{"claude-opus", modelRates{5.0, 25.0}},
+	{"claude-sonnet-4", modelRates{3.0, 15.0}},
+	{"claude-sonnet", modelRates{2.0, 10.0}},
+	{"claude-haiku-4", modelRates{1.0, 5.0}},
+	{"claude-haiku", modelRates{0.10, 0.50}},
+	// OpenAI
 	{"gpt-4o-mini", modelRates{0.15, 0.60}},
 	{"gpt-4o", modelRates{2.50, 10.0}},
 	{"o1-mini", modelRates{3.0, 12.0}},
 	{"o1", modelRates{15.0, 60.0}},
-	// Google — cloud.google.com/vertex-ai/pricing (2026-04-25)
+	// Google
 	{"gemini-2.5-flash", modelRates{0.30, 2.50}},
 	{"gemini-2.5-pro", modelRates{1.25, 10.0}},
 }

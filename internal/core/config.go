@@ -100,6 +100,13 @@ type DreamConfig struct {
 	ScheduleHintDays    int             `yaml:"schedule_hint_days"`
 	ReviewMode          string          `yaml:"review_mode"` // "auto" | "manual"
 	ConfidenceThreshold float64         `yaml:"confidence_threshold"`
+	// AutoApplyDestructive lets compression, merge, deprecation and tag
+	// replacement apply without review.
+	AutoApplyDestructive bool `yaml:"auto_apply_destructive,omitempty"`
+	// Approach is "batch" (multi-mote prompts) or "task" (one question per
+	// candidate). Empty picks task for the local backend and batch otherwise.
+	Approach string     `yaml:"approach,omitempty"`
+	Tasks    TaskConfig `yaml:"tasks,omitempty"`
 	Provider            DreamProvider   `yaml:"provider"`
 	Batching            BatchingConfig  `yaml:"batching"`
 	Reconciliation      ReconConfig     `yaml:"reconciliation"`
@@ -111,9 +118,19 @@ type DreamConfig struct {
 type DreamProvider struct {
 	Batch          ProviderEntry            `yaml:"batch"`
 	Reconciliation ProviderEntry            `yaml:"reconciliation"`
+	// Writer is the optional large model for prose (compression and merge
+	// text) in the task approach.
+	Writer       *ProviderEntry `yaml:"writer,omitempty"`
 	RateLimitRPM   int                      `yaml:"rate_limit_rpm"` // 0 = unlimited
 	MaxInFlight    int                      `yaml:"max_in_flight"`  // 0 = unlimited
 	PerAgent       map[string]AgentProvider `yaml:"per_agent,omitempty"`
+}
+
+// TaskConfig caps how many questions one task-approach run asks.
+type TaskConfig struct {
+	MaxPairs   int `yaml:"max_pairs,omitempty"`   // default 80
+	MaxActions int `yaml:"max_actions,omitempty"` // default 20
+	MaxTags    int `yaml:"max_tags,omitempty"`    // default 20
 }
 
 // AgentProvider overrides batch and/or reconciliation entries for a specific
@@ -134,7 +151,7 @@ type ProviderEntry struct {
 // ValidProviderBackends lists the backend identifiers accepted by NewInvoker.
 // An empty string is also accepted for backward compatibility with config files
 // predating the multi-provider rollout — it resolves to "claude-cli".
-var ValidProviderBackends = []string{"claude-cli", "openai", "gemini", "codex-cli", "gemini-cli"}
+var ValidProviderBackends = []string{"claude-cli", "openai", "gemini", "codex-cli", "gemini-cli", "local"}
 
 func isValidBackend(backend string) bool {
 	if backend == "" {
@@ -173,6 +190,16 @@ func validateConfig(cfg *Config) error {
 				"dream.provider.per_agent.%s.reconciliation.backend %q is not recognized; valid values: %v",
 				kind, ap.Reconciliation.Backend, ValidProviderBackends)
 		}
+	}
+	if w := cfg.Dream.Provider.Writer; w != nil && !isValidBackend(w.Backend) {
+		return fmt.Errorf(
+			"dream.provider.writer.backend %q is not recognized; valid values: %v",
+			w.Backend, ValidProviderBackends)
+	}
+	switch cfg.Dream.Approach {
+	case "", "batch", "task":
+	default:
+		return fmt.Errorf("dream.approach must be batch or task; got %q", cfg.Dream.Approach)
 	}
 	if cfg.Dream.Provider.MaxInFlight < 0 {
 		return fmt.Errorf(

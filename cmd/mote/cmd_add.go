@@ -295,8 +295,11 @@ func runAdd(cmd *cobra.Command, args []string) error {
 	// Auto-link and update BM25 index (include global motes)
 	allMotes, _ := readAllWithGlobal(mm)
 	if allMotes != nil {
-		cfg, _ := core.LoadConfig(root)
-		if cfg.Linking.MaxAutoLinks > 0 {
+		cfg, cfgErr := core.LoadConfig(root)
+		if cfgErr != nil {
+			// The mote is already saved; a bad config only costs auto-linking.
+			fmt.Fprintf(os.Stderr, "warning: skipping auto-link: %v\n", cfgErr)
+		} else if cfg.Linking.MaxAutoLinks > 0 {
 			if err := appendAutoLinks(mm, m, allMotes, cfg); err != nil {
 				fmt.Fprintf(os.Stderr, "warning: auto-link %s: %v\n", m.ID, err)
 			}

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -27,6 +28,9 @@ type FeedbackEntry struct {
 	ScoreDelta  *float64           `json:"score_delta,omitempty"`
 	Persisted   *bool              `json:"persisted,omitempty"`
 	CheckedAt   string             `json:"checked_at,omitempty"`
+	VerdictID   string             `json:"verdict_id,omitempty"`
+	Logged7     bool               `json:"logged_7d,omitempty"`
+	Logged30    bool               `json:"logged_30d,omitempty"`
 }
 
 // FeedbackStats aggregates feedback metrics for a vision type.
@@ -54,6 +58,7 @@ func RecordApplied(root string, v Vision, preScores map[string]float64) {
 		Tags:        v.Tags,
 		Confidence:  v.Confidence,
 		PreScores:   preScores,
+		VerdictID:   v.VerdictID,
 	}
 	appendFeedbackEntry(root, entry)
 }
@@ -151,9 +156,68 @@ func CheckFeedback(root string, mm *core.MoteManager, im *core.IndexManager, cfg
 		entries[i].Persisted = &persisted
 	}
 
+	if recordSurvival(entries, mm, edgeIndex, time.Now()) {
+		updated = true
+	}
+
 	if updated {
 		writeFeedbackEntries(root, entries)
 	}
+}
+
+// recordSurvival notes, once at 7 and once at 30 days, whether an applied
+// change is still there, and whether linked notes have since been used together.
+func recordSurvival(entries []FeedbackEntry, mm *core.MoteManager, edgeIndex *core.EdgeIndex, now time.Time) bool {
+	changed := false
+	var sessions []core.PrimeSessionStats
+	for i := range entries {
+		e := &entries[i]
+		applied, err := time.Parse(time.RFC3339, e.Timestamp)
+		if err != nil || e.VerdictID == "" {
+			continue
+		}
+		age := now.Sub(applied)
+		check := func(logged *bool, days int, kept string) {
+			if *logged || age < time.Duration(days)*24*time.Hour {
+				return
+			}
+			*logged, changed = true, true
+			if checkPersistence(*e, mm, edgeIndex) {
+				RecordOutcome(e.VerdictID, kept, 0)
+			} else {
+				RecordOutcome(e.VerdictID, OutcomeReverted, 0)
+			}
+		}
+		check(&e.Logged7, 7, OutcomePersisted7)
+		wasLogged := e.Logged30
+		check(&e.Logged30, 30, OutcomePersisted30)
+		if e.Logged30 && !wasLogged && e.VisionType == "link_suggestion" {
+			if sessions == nil {
+				sessions, _ = mm.ReadPrimeSessionStats(100)
+			}
+			if usedTogether(sessions, applied, e.SourceMotes, e.TargetMotes) {
+				RecordOutcome(e.VerdictID, OutcomeCoUsed, 0)
+			}
+		}
+	}
+	return changed
+}
+
+func usedTogether(sessions []core.PrimeSessionStats, since time.Time, sources, targets []string) bool {
+	for _, s := range sessions {
+		at, err := time.Parse(time.RFC3339, s.SessionAt)
+		if err != nil || at.Before(since) {
+			continue
+		}
+		for _, a := range sources {
+			for _, b := range targets {
+				if a != b && slices.Contains(s.HitIDs, a) && slices.Contains(s.HitIDs, b) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // checkPersistence verifies that the applied change still exists.
@@ -166,10 +230,15 @@ func checkPersistence(e FeedbackEntry, mm *core.MoteManager, edgeIndex *core.Edg
 		if edgeIndex == nil {
 			return false
 		}
-		edges := edgeIndex.Neighbors(e.SourceMotes[0], nil)
-		for _, edge := range edges {
-			if edge.Target == e.TargetMotes[0] && edge.EdgeType == e.LinkType {
-				return true
+		linkType := e.LinkType
+		if alias, ok := advisoryLinkAliases[linkType]; ok {
+			linkType = alias
+		}
+		for _, src := range e.SourceMotes {
+			for _, edge := range edgeIndex.Neighbors(src, nil) {
+				if edge.EdgeType == linkType && slices.Contains(e.TargetMotes, edge.Target) {
+					return true
+				}
 			}
 		}
 		return false

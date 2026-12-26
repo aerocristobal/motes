@@ -50,6 +50,67 @@ dream:
 
 **Implementation:** `internal/dream/invoker.go` (`ClaudeInvoker`). Shells out via `exec.CommandContext` with the JSON-only system prompt and 5-minute timeout.
 
+### `local` (built-in, nothing leaves the machine)
+
+motes downloads a pinned `llama-server` and model, verifies both by SHA-256,
+starts the server on a loopback port with a random key when a run first needs it,
+and stops it when the run ends.
+
+```sh
+mote model ls                  # catalog, sizes, what is installed
+mote model pull qwen3.5-4b     # into ~/.motes/models
+mote model rm qwen3.5-4b
+```
+
+```yaml
+dream:
+  provider:
+    batch: {backend: local, model: qwen3.5-4b}
+    # options: ctx_size, threads, gpu_layers, max_tokens, timeout_seconds
+```
+
+A run started from a terminal downloads a missing model after printing its size.
+Hooks and scripts never download; they stop with the `mote model pull` command.
+Managed downloads cover macOS arm64 and Linux x64/arm64. Elsewhere, or with your
+own build, set `MOTES_LLAMA_SERVER` or use your own server (below).
+
+The `local` backend uses the **task approach**: one small schema-constrained
+question per candidate (pair relation, action line, tags), with a verdict cache
+and a check that quoted evidence really appears in a note.
+
+### Your own server (oMLX, Ollama, vLLM, llama.cpp)
+
+Any OpenAI-compatible server works through the `openai` backend. `auth` is
+optional when `base_url` is set.
+
+```yaml
+dream:
+  approach: task
+  provider:
+    batch:
+      backend: openai
+      model: my-small-model
+      options:
+        base_url: http://127.0.0.1:11434/v1
+        structured_output: schema   # schema | json_object | off
+        temperature: "0"
+        # disable_thinking: "true"  # sends chat_template_kwargs.enable_thinking=false
+    # Optional large model that writes compression and merge text.
+    writer:
+      backend: openai
+      model: my-large-model
+      auth: MY_SERVER_KEY           # name of an environment variable
+      options: {base_url: "http://127.0.0.1:8000/v1"}
+```
+
+If a schema request is rejected or runs out of tokens, it is retried once without
+the schema. Ollama's OpenAI endpoint cannot set the context size per request, so
+set it on the server; motes warns when a prompt appears to have been cut.
+
+**Not tested in this release:** oMLX, Ollama and vLLM. The request format is
+covered by tests against a stand-in server, and llama.cpp is exercised by the
+`local` backend.
+
 ### `openai`
 
 ```yaml

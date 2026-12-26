@@ -29,6 +29,9 @@ type DreamOrchestrator struct {
 	visions           *VisionWriter
 	logger            *DreamLogger
 	lastAvgConfidence float64 // Set by AutoApply
+	writer            Invoker // large model for prose; nil when not configured
+	cfg               core.Config
+	runID             string
 }
 
 // NewDreamOrchestrator creates an orchestrator with all components wired.
@@ -57,7 +60,18 @@ func NewDreamOrchestrator(root string, cfg *core.Config) (*DreamOrchestrator, er
 	}
 	reconInvoker = Gated(reconInvoker, cfg.Dream.Provider.MaxInFlight)
 
+	var writer Invoker
+	if w := cfg.Dream.Provider.Writer; w != nil {
+		inv, err := NewInvoker(*w, cfg.Dream.Provider.RateLimitRPM)
+		if err != nil {
+			return nil, fmt.Errorf("writer invoker: %w", err)
+		}
+		writer = Gated(inv, cfg.Dream.Provider.MaxInFlight)
+	}
+
 	return &DreamOrchestrator{
+		writer:       writer,
+		cfg:          *cfg,
 		root:         root,
 		config:       cfg.Dream,
 		scanner:      scanner,
@@ -89,6 +103,26 @@ func (do *DreamOrchestrator) SetLogger(logger *DreamLogger) {
 	}
 }
 
+// Approach returns "task" or "batch" for a config.
+func Approach(cfg core.DreamConfig) string {
+	switch {
+	case cfg.Approach != "":
+		return cfg.Approach
+	case cfg.Provider.Batch.Backend == "local":
+		return "task"
+	}
+	return "batch"
+}
+
+// Close stops any model server the run started.
+func (do *DreamOrchestrator) Close() {
+	for _, inv := range []Invoker{do.batchInvoker, do.reconInvoker, do.writer} {
+		if inv != nil {
+			_ = closeInvoker(inv)
+		}
+	}
+}
+
 // Run executes the dream cycle. If dryRun is true, stops after pre-scan.
 func (do *DreamOrchestrator) Run(dryRun bool) (*DreamResult, error) {
 	dreamDir := filepath.Join(do.root, "dream")
@@ -97,6 +131,11 @@ func (do *DreamOrchestrator) Run(dryRun bool) (*DreamResult, error) {
 	}
 
 	start := time.Now()
+	do.runID = NewID()
+	task := Approach(do.config) == "task"
+	if dryRun {
+		do.scanner.ReadOnly()
+	}
 
 	// Validate lens config before doing any work
 	if err := validateLensConfig(do.config.Batching.LensMode); err != nil {
@@ -107,6 +146,9 @@ func (do *DreamOrchestrator) Run(dryRun bool) (*DreamResult, error) {
 	candidates, err := do.scanner.Scan()
 	if err != nil {
 		return nil, fmt.Errorf("pre-scan failed: %w", err)
+	}
+	if task {
+		return do.runTasks(candidates, dryRun, start)
 	}
 	if !candidates.HasWork() {
 		result := &DreamResult{Status: "clean", Visions: 0}
@@ -188,7 +230,7 @@ func (do *DreamOrchestrator) Run(dryRun bool) (*DreamResult, error) {
 					go func(l int, lensName string) {
 						defer lensWg.Done()
 						prompt := do.prompts.BuildBatchPrompt(batch, do.lucidLog, lensName)
-						ir, err := do.batchInvoker.Invoke(prompt, "sonnet")
+						ir, err := do.invoke("batch", do.batchInvoker, prompt, "sonnet")
 						if err != nil {
 							lensResults[l] = lensRunResult{lens: lensName, err: err}
 							return
@@ -239,7 +281,7 @@ func (do *DreamOrchestrator) Run(dryRun bool) (*DreamResult, error) {
 			} else if scRuns == 1 {
 				// Single run (no voting, legacy mode)
 				prompt := do.prompts.BuildBatchPrompt(batch, do.lucidLog, "")
-				ir, err := do.batchInvoker.Invoke(prompt, "sonnet")
+				ir, err := do.invoke("batch", do.batchInvoker, prompt, "sonnet")
 				if err != nil {
 					do.logger.Log(LogEntry{
 						Level:      "error",
@@ -283,7 +325,7 @@ func (do *DreamOrchestrator) Run(dryRun bool) (*DreamResult, error) {
 					runWg.Add(1)
 					go func(r int) {
 						defer runWg.Done()
-						ir, err := do.batchInvoker.Invoke(prompt, "sonnet")
+						ir, err := do.invoke("batch", do.batchInvoker, prompt, "sonnet")
 						if err != nil {
 							runResults[r] = runResult{err: err}
 							return
@@ -362,19 +404,15 @@ func (do *DreamOrchestrator) Run(dryRun bool) (*DreamResult, error) {
 	}
 
 	// Stage 3: Reconciliation
-	// Skip for very small batch counts; use Sonnet instead of Opus for moderate counts.
+	// Skip for very small batch counts.
 	var finalVisions []Vision
 	var reconFailed bool
 	batchCount := len(batches)
 	skipThreshold := do.config.Reconciliation.SkipThreshold
-	sonnetThreshold := do.config.Reconciliation.SonnetThreshold
 
 	shouldReconcile := do.config.Reconciliation.Enabled && batchCount > skipThreshold
 	if shouldReconcile {
-		reconModel := "opus"
-		if sonnetThreshold > 0 && batchCount <= sonnetThreshold {
-			reconModel = "sonnet"
-		}
+		reconModel := do.reconInvoker.Model()
 		fmt.Printf("  Reconciliation (%s, %d batches)...\n", reconModel, batchCount)
 		do.logger.Log(LogEntry{Level: "info", Phase: "reconcile", Message: fmt.Sprintf("reconciliation start (model=%s)", reconModel)})
 		reconStart := time.Now()
@@ -385,7 +423,7 @@ func (do *DreamOrchestrator) Run(dryRun bool) (*DreamResult, error) {
 		} else {
 			reconPrompt = do.prompts.BuildReconciliationPrompt(do.lucidLog, drafts)
 		}
-		reconResult, invokeErr := do.reconInvoker.Invoke(reconPrompt, reconModel)
+		reconResult, invokeErr := do.invoke("reconcile", do.reconInvoker, reconPrompt, reconModel)
 		if invokeErr == nil {
 			reconInput := reconResult.InputTokens
 			if reconInput == 0 {
@@ -416,25 +454,10 @@ func (do *DreamOrchestrator) Run(dryRun bool) (*DreamResult, error) {
 	}
 
 	// Stage 4: Write final + log
-	// Append deterministic advisory visions (no LLM cost)
-	for _, dm := range candidates.DominantMotes {
-		finalVisions = append(finalVisions, Vision{
-			Type:        "dominant_mote_review",
-			SourceMotes: []string{dm.MoteID},
-			Rationale:   fmt.Sprintf("Primed in %d/10 sessions with AccessCount=%d (at cap). Hit rate below 60%%. Review whether this mote still earns its prime slot or is coasting on accumulated retrieval strength.", dm.PrimeFreq, dm.AccessCount),
-			Severity:    "low",
-		})
-	}
-	for _, dr := range candidates.DecayRiskMotes {
-		finalVisions = append(finalVisions, Vision{
-			Type:        "decay_risk",
-			SourceMotes: []string{dr.MoteID},
-			Rationale:   fmt.Sprintf("weight=%.2f, recency=%.2f, score=%.3f within %.3f of min_relevance_threshold. High-value mote approaching irrelevance. Re-access to refresh recency, or archive if no longer applicable.", dr.Weight, dr.RecencyFactor, dr.Score, dr.ScoreGap),
-			Severity:    "medium",
-		})
-	}
-	if err := do.visions.WriteFinal(finalVisions); err != nil {
-		return nil, fmt.Errorf("write final visions: %w", err)
+	do.recordBatchVerdicts(finalVisions)
+	finalVisions, err = do.writeFinalVisions(finalVisions, candidates)
+	if err != nil {
+		return nil, err
 	}
 
 	// Save lucid log
@@ -458,7 +481,129 @@ func (do *DreamOrchestrator) Run(dryRun bool) (*DreamResult, error) {
 		result.LensBreakdown = lensBreakdown
 	}
 	do.writeRunLog(result, time.Since(start))
+	do.recordRun(do.runID, do.batchInvoker, do.approachLabel(), time.Since(start), totalInput, totalOutput, false)
 	return result, nil
+}
+
+// runTasks is the task approach: one question per candidate, no reconciliation.
+func (do *DreamOrchestrator) runTasks(candidates *ScanResult, dryRun bool, start time.Time) (*DreamResult, error) {
+	if dryRun {
+		pairs, others, err := do.buildQuestions(candidates, do.config.Tasks)
+		if err != nil {
+			return nil, err
+		}
+		fmt.Printf("Dream cycle dry run (task approach, %s):\n  %d pair questions\n  %d single-mote questions\n  %d compression candidates\n",
+			do.batchInvoker.Model(), len(pairs), len(others), len(candidates.CompressionCandidates))
+		return &DreamResult{Status: "dry-run"}, nil
+	}
+
+	dreamDir := filepath.Join(do.root, "dream")
+	tr := &taskRun{runID: do.runID, project: scopeFromRoot(do.root), dream: dreamDir, cache: loadVerdictCache(dreamDir)}
+	visions, err := do.taskVisions(tr, candidates)
+	if saveErr := tr.cache.save(); saveErr != nil {
+		fmt.Fprintf(os.Stderr, "  warning: save verdict cache: %v\n", saveErr)
+	}
+	if err != nil {
+		return nil, err
+	}
+	proposed := len(visions)
+	visions, err = do.writeFinalVisions(visions, candidates)
+	if err != nil {
+		return nil, err
+	}
+	// Stop the server before recording the run, so its peak memory is known.
+	do.Close()
+
+	result := &DreamResult{
+		Status: "complete", Visions: len(visions), BatchVisions: proposed,
+		InputTokens: tr.input, OutputTokens: tr.output,
+		EstimatedCost: EstimateCost(do.batchInvoker.Model(), tr.input, tr.output),
+	}
+	do.writeRunLog(result, time.Since(start))
+	do.recordRun(do.runID, do.batchInvoker, "task", time.Since(start), tr.input, tr.output, false)
+	return result, nil
+}
+
+// writeFinalVisions adds the deterministic advisories and anything still
+// awaiting review, drops rejected proposals and saves the list.
+func (do *DreamOrchestrator) writeFinalVisions(visions []Vision, candidates *ScanResult) ([]Vision, error) {
+	for _, dm := range candidates.DominantMotes {
+		visions = append(visions, Vision{
+			Type:        "dominant_mote_review",
+			SourceMotes: []string{dm.MoteID},
+			Rationale:   fmt.Sprintf("Primed in %d/10 sessions with AccessCount=%d (at cap). Hit rate below 60%%. Review whether this mote still earns its prime slot or is coasting on accumulated retrieval strength.", dm.PrimeFreq, dm.AccessCount),
+			Severity:    "low",
+		})
+	}
+	for _, dr := range candidates.DecayRiskMotes {
+		visions = append(visions, Vision{
+			Type:        "decay_risk",
+			SourceMotes: []string{dr.MoteID},
+			Rationale:   fmt.Sprintf("weight=%.2f, recency=%.2f, score=%.3f within %.3f of min_relevance_threshold. High-value mote approaching irrelevance. Re-access to refresh recency, or archive if no longer applicable.", dr.Weight, dr.RecencyFactor, dr.Score, dr.ScoreGap),
+			Severity:    "medium",
+		})
+	}
+	visions = pendingAndProposed(filepath.Join(do.root, "dream"), do.visions.ReadFinal(), visions)
+	if err := do.visions.WriteFinal(visions); err != nil {
+		return nil, fmt.Errorf("write final visions: %w", err)
+	}
+	return visions, nil
+}
+
+// invoke is a batch-approach model request, recorded in telemetry.
+func (do *DreamOrchestrator) invoke(task string, inv Invoker, prompt, tier string) (InvokeResult, error) {
+	start := time.Now()
+	res, err := inv.Invoke(prompt, tier)
+	record(callsFile, CallRecord{
+		RunID: do.runID, Task: task, Model: inv.Model(), LatencyMs: time.Since(start).Milliseconds(),
+		InputTokens: res.InputTokens, OutputTokens: res.OutputTokens,
+		ValidJSON:    err == nil && json.Valid([]byte(extractJSON(res.Response))),
+		FinishReason: res.FinishReason, Failed: err != nil,
+	})
+	return res, err
+}
+
+func (do *DreamOrchestrator) approachLabel() string {
+	if do.config.Batching.LensMode.Enabled {
+		return VotingConfigLabel(do.config)
+	}
+	return "batch"
+}
+
+// recordBatchVerdicts makes each batch-approach vision a judgeable verdict.
+func (do *DreamOrchestrator) recordBatchVerdicts(visions []Vision) {
+	model, approach := do.batchInvoker.Model(), do.approachLabel()
+	for i := range visions {
+		v := &visions[i]
+		v.RunID, v.Model, v.Approach, v.PromptVersion, v.VerdictID = do.runID, model, approach, "batch-v2", NewID()
+		ids := AffectedMoteIDs(*v)
+		record(verdictsFile, VerdictRecord{
+			ID: v.VerdictID, RunID: do.runID, Time: time.Now().UTC(), Project: scopeFromRoot(do.root),
+			Task: v.Type, Model: model, Approach: approach, PromptVersion: v.PromptVersion,
+			Verdict: v.Type, Disposition: DispositionProposed, MoteIDs: ids,
+		})
+		appendAnswer(filepath.Join(do.root, "dream"), answerRecord{ID: v.VerdictID, Task: v.Type, Verdict: v.Type + " " + v.LinkType, Text: v.Rationale, MoteIDs: ids})
+	}
+}
+
+func (do *DreamOrchestrator) recordRun(runID string, inv Invoker, approach string, elapsed time.Duration, input, output int, shadow bool) {
+	r := RunRecord{
+		RunID: runID, Time: time.Now().UTC(), Project: scopeFromRoot(do.root),
+		Model: inv.Model(), Server: do.config.Provider.Batch.Backend, Approach: approach,
+		PromptVersion: PromptVersion, Hardware: Hardware(), DurationS: elapsed.Seconds(),
+		InputTokens: input, OutputTokens: output, Shadow: shadow,
+	}
+	if approach != "task" {
+		r.PromptVersion = "batch-v2"
+	}
+	if url := do.config.Provider.Batch.Options["base_url"]; url != "" {
+		r.Server += " " + url
+	}
+	if do.writer != nil {
+		r.Writer = do.writer.Model()
+	}
+	r.PeakRSSBytes = peakRSS(inv)
+	record(runsFile, r)
 }
 
 // reconAttempt describes what the reconciliation stage produced. A zero value
@@ -517,7 +662,9 @@ func (do *DreamOrchestrator) AutoApply(cfg *core.Config) (applied int, failed in
 		visions[i].Confidence = ScoreConfidence(visions[i], stats, preScores)
 		totalConfidence += visions[i].Confidence
 
-		if visions[i].Confidence >= threshold {
+		if needsReview(visions[i], cfg.Dream.AutoApplyDestructive) {
+			toDefer = append(toDefer, visions[i])
+		} else if visions[i].Confidence >= threshold {
 			toApply = append(toApply, visions[i])
 		} else {
 			toDefer = append(toDefer, visions[i])
@@ -538,10 +685,14 @@ func (do *DreamOrchestrator) AutoApply(cfg *core.Config) (applied int, failed in
 		} else {
 			applied++
 			RecordApplied(do.root, v, preScores)
+			RecordOutcome(v.VerdictID, OutcomeApplied, 0)
 		}
 	}
 
 	deferred = len(toDefer)
+	for _, v := range toDefer {
+		RecordOutcome(v.VerdictID, OutcomeDeferred, 0)
+	}
 
 	// Write deferred visions back, or remove file if none remain
 	if len(toDefer) > 0 {
@@ -551,6 +702,26 @@ func (do *DreamOrchestrator) AutoApply(cfg *core.Config) (applied int, failed in
 	}
 
 	return applied, failed, deferred, nil
+}
+
+// needsReview reports whether v waits for a person whatever its confidence.
+func needsReview(v Vision, autoApplyDestructive bool) bool {
+	// Small models find real conflicts but often mislabel them, and a
+	// contradicts edge lowers how notes score.
+	if v.Type == "contradiction" && v.Approach == "task" {
+		return true
+	}
+	return destructive(v) && !autoApplyDestructive
+}
+
+// destructive reports whether applying v overwrites or retires existing
+// content. Such visions wait for review unless the config opts in.
+func destructive(v Vision) bool {
+	switch v.Type {
+	case "compression", "merge_suggestion", "staleness", "tag_refinement", "summarize":
+		return true
+	}
+	return false
 }
 
 // UpdateRunLogAutoApply updates the most recent local run log entry with auto-apply stats.
@@ -740,6 +911,7 @@ func (do *DreamOrchestrator) writeRunLog(result *DreamResult, elapsed time.Durat
 		Timestamp:       now,
 		Project:         project,
 		VotingConfig:    votingCfg,
+		Model:           do.batchInvoker.Model(),
 		Batches:         result.Batches,
 		BatchVisions:    result.BatchVisions,
 		ReconVisions:    result.Visions,

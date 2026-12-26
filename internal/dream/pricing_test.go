@@ -36,9 +36,12 @@ func TestEstimateCost(t *testing.T) {
 		output int
 		want   float64
 	}{
-		{"sonnet by exact id", "claude-sonnet-5", 1000, 500, calc(1000, 500, 3.0, 15.0)},
+		{"sonnet by exact id", "claude-sonnet-5", 1000, 500, calc(1000, 500, 2.0, 10.0)},
+		{"sonnet 4.6 keeps its own rate", "claude-sonnet-4-6", 1000, 500, calc(1000, 500, 3.0, 15.0)},
+		{"current opus", "claude-opus-5-6", 1000, 500, calc(1000, 500, 4.0, 20.0)},
+		{"haiku 5.5", "claude-haiku-5-5", 1000, 500, calc(1000, 500, 0.10, 0.50)},
 		{"opus by exact id", "claude-opus-4-20250514", 1000, 500, calc(1000, 500, 15.0, 75.0)},
-		{"sonnet case-insensitive", "Claude-Sonnet-Latest", 100, 100, calc(100, 100, 3.0, 15.0)},
+		{"sonnet case-insensitive", "Claude-Sonnet-Latest", 100, 100, calc(100, 100, 2.0, 10.0)},
 		{"unknown model returns zero", "unknown-model", 1000, 500, 0},
 		{"gpt-4o", "gpt-4o", 1_000_000, 1_000_000, calc(1_000_000, 1_000_000, 2.5, 10.0)},
 		{"gpt-4o-mini matches mini before parent", "gpt-4o-mini", 1_000_000, 1_000_000, calc(1_000_000, 1_000_000, 0.15, 0.60)},

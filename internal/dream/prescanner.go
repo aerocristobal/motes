@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"motes/internal/core"
 	"motes/internal/strata"
@@ -23,6 +24,18 @@ type PreScanner struct {
 	config       core.DreamConfig
 	moteBM25     *strata.BM25Index
 	scoringCfg   core.ScoringConfig
+	readOnly     bool
+}
+
+// ReadOnly makes Scan leave the change cache alone, for passes that apply
+// nothing and so must not hide motes from the next real run.
+func (ps *PreScanner) ReadOnly() { ps.readOnly = true }
+
+func (ps *PreScanner) loadMotes() ([]*core.Mote, error) {
+	if ps.moteLoader != nil {
+		return ps.moteLoader()
+	}
+	return ps.moteManager.ReadAllParallel()
 }
 
 // NewPreScanner creates a pre-scanner with the given managers.
@@ -54,13 +67,7 @@ func (ps *PreScanner) SetScoringConfig(cfg core.ScoringConfig) {
 // Scan reads all motes and the index, returning candidates across 9 categories.
 // It uses a content-hash cache to skip unchanged motes where possible.
 func (ps *PreScanner) Scan() (*ScanResult, error) {
-	var motes []*core.Mote
-	var err error
-	if ps.moteLoader != nil {
-		motes, err = ps.moteLoader()
-	} else {
-		motes, err = ps.moteManager.ReadAllParallel()
-	}
+	motes, err := ps.loadMotes()
 	if err != nil {
 		return nil, err
 	}
@@ -72,7 +79,9 @@ func (ps *PreScanner) Scan() (*ScanResult, error) {
 	// Load scan cache and identify changed motes
 	cache := LoadScanCache(ps.root)
 	changedMotes := FilterChanged(motes, cache)
-	_ = SaveScanCache(ps.root, cache)
+	if !ps.readOnly {
+		_ = SaveScanCache(ps.root, cache)
+	}
 
 	// Use changed motes for candidate detection where possible.
 	// Some categories (pair comparisons) still need all motes.
@@ -169,9 +178,11 @@ func (ps *PreScanner) findLinkCandidates(motes []*core.Mote, idx *core.EdgeIndex
 			}
 		}
 		if !alreadyLinked {
+			sort.Strings(tags)
 			candidates = append(candidates, MotePair{A: pk.a, B: pk.b, SharedTags: tags})
 		}
 	}
+	sortPairs(candidates, func(p MotePair) float64 { return float64(len(p.SharedTags)) })
 	return candidates
 }
 
@@ -185,33 +196,77 @@ func (ps *PreScanner) findContradictionCandidates(motes []*core.Mote) []MotePair
 		}
 	}
 
-	negators := []string{"not", "never", "avoid", "instead", "don't", "shouldn't", "deprecated", "replaced"}
+	words := make([]map[string]bool, len(active))
+	for i, m := range active {
+		words[i] = wordSet(m.Body)
+	}
 
 	var candidates []MotePair
 	for i := 0; i < len(active); i++ {
 		for j := i + 1; j < len(active); j++ {
 			shared := sharedTags(active[i], active[j])
-			if len(shared) == 0 {
+			if len(shared) == 0 || !opposedWording(words[i], words[j]) {
 				continue
 			}
-			// Check if bodies have opposing sentiment markers
-			bodyA := strings.ToLower(active[i].Body)
-			bodyB := strings.ToLower(active[j].Body)
-			hasNeg := false
-			for _, neg := range negators {
-				aHas := strings.Contains(bodyA, neg)
-				bHas := strings.Contains(bodyB, neg)
-				if aHas != bHas {
-					hasNeg = true
-					break
-				}
-			}
-			if hasNeg {
-				candidates = append(candidates, MotePair{A: active[i].ID, B: active[j].ID, SharedTags: shared})
-			}
+			candidates = append(candidates, MotePair{
+				A: active[i].ID, B: active[j].ID, SharedTags: shared,
+				Similarity: jaccard(words[i], words[j]),
+			})
 		}
 	}
+	// Pairs about the same thing are the likeliest real conflicts.
+	sortPairs(candidates, func(p MotePair) float64 { return p.Similarity })
 	return candidates
+}
+
+var negators = []string{"not", "never", "avoid", "instead", "don't", "shouldn't", "deprecated", "replaced"}
+
+// opposedWording reports whether exactly one of two bodies uses some negator.
+func opposedWording(a, b map[string]bool) bool {
+	for _, neg := range negators {
+		if a[neg] != b[neg] {
+			return true
+		}
+	}
+	return false
+}
+
+// wordSet splits text into lower-case whole words.
+func wordSet(text string) map[string]bool {
+	set := map[string]bool{}
+	for _, w := range strings.FieldsFunc(strings.ToLower(strings.ReplaceAll(text, "’", "'")), func(r rune) bool {
+		return r != '\'' && !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	}) {
+		set[strings.Trim(w, "'")] = true
+	}
+	return set
+}
+
+func jaccard(a, b map[string]bool) float64 {
+	var both int
+	for w := range a {
+		if b[w] {
+			both++
+		}
+	}
+	if union := len(a) + len(b) - both; union > 0 {
+		return float64(both) / float64(union)
+	}
+	return 0
+}
+
+// sortPairs orders pairs by descending rank, then by IDs, so that any later cap
+// drops the weakest pairs and not a random subset.
+func sortPairs(pairs []MotePair, rank func(MotePair) float64) {
+	sort.Slice(pairs, func(i, j int) bool {
+		if ri, rj := rank(pairs[i]), rank(pairs[j]); ri != rj {
+			return ri > rj
+		}
+		if pairs[i].A != pairs[j].A {
+			return pairs[i].A < pairs[j].A
+		}
+		return pairs[i].B < pairs[j].B
+	})
 }
 
 // findOverloadedTags returns tags with count exceeding threshold.
@@ -541,6 +596,8 @@ func (ps *PreScanner) findContentLinkCandidates(motes []*core.Mote, idx *core.Ed
 		}
 	}
 
+	sortPairs(candidates, func(p MotePair) float64 { return p.Similarity })
+
 	// Calibrate BM25 index with observed scores for future use
 	if len(allScores) > 0 {
 		bm25Idx.SetCalibration(allScores)
@@ -644,6 +701,7 @@ func (ps *PreScanner) findMergeCandidates(motes []*core.Mote, idx *core.EdgeInde
 		if len(members) < 3 {
 			continue
 		}
+		sort.Strings(members)
 		var totalScore float64
 		var count int
 		for i := 0; i < len(members); i++ {
@@ -668,6 +726,7 @@ func (ps *PreScanner) findMergeCandidates(motes []*core.Mote, idx *core.EdgeInde
 		})
 	}
 
+	sort.Slice(clusters, func(i, j int) bool { return clusters[i].MoteIDs[0] < clusters[j].MoteIDs[0] })
 	return clusters
 }
 
@@ -862,6 +921,7 @@ func (ps *PreScanner) findDominantMotes(motes []*core.Mote) []DominantMoteCandid
 			AccessCount: m.AccessCount,
 		})
 	}
+	sort.Slice(candidates, func(i, j int) bool { return candidates[i].MoteID < candidates[j].MoteID })
 	return candidates
 }
 

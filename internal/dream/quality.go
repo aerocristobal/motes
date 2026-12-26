@@ -18,6 +18,7 @@ import (
 type QualityEntry struct {
 	Timestamp       string         `json:"timestamp"`
 	Project         string         `json:"project"`
+	Model           string         `json:"model,omitempty"`
 	VotingConfig    string         `json:"voting_config"`
 	Batches         int            `json:"batches"`
 	BatchVisions    int            `json:"batch_visions"`
@@ -48,6 +49,9 @@ type ConfigComparison struct {
 
 // VotingConfigLabel builds a human-readable label from the dream config.
 func VotingConfigLabel(cfg core.DreamConfig) string {
+	if Approach(cfg) == "task" {
+		return "task"
+	}
 	if cfg.Batching.LensMode.Enabled {
 		lenses := cfg.Batching.LensMode.Lenses
 		abbrs := make([]string, len(lenses))

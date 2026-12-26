@@ -93,6 +93,7 @@ func (bc *BatchConstructor) Build(candidates *ScanResult) []Batch {
 	for id := range moteTaskMap {
 		moteIDs = append(moteIDs, id)
 	}
+	sort.Strings(moteIDs)
 
 	// Read motes for tag info
 	moteTags := map[string][]string{}
@@ -130,7 +131,10 @@ func (bc *BatchConstructor) Build(candidates *ScanResult) []Batch {
 		sortedGroups = append(sortedGroups, tagGroup{tag, ids})
 	}
 	sort.Slice(sortedGroups, func(i, j int) bool {
-		return len(sortedGroups[i].ids) > len(sortedGroups[j].ids)
+		if len(sortedGroups[i].ids) != len(sortedGroups[j].ids) {
+			return len(sortedGroups[i].ids) > len(sortedGroups[j].ids)
+		}
+		return sortedGroups[i].tag < sortedGroups[j].tag
 	})
 
 	var batches []Batch
@@ -191,6 +195,11 @@ func (bc *BatchConstructor) Build(candidates *ScanResult) []Batch {
 	// Ensure merge cluster co-location: all members of each cluster must be in the same batch
 	batches = ensureMergeCoLocation(batches, candidates.MergeCandidates, moteTaskMap)
 
+	// Put both members of every candidate pair into at least one batch, then
+	// record the pairs each batch can be asked about.
+	pairs := candidatePairs(candidates)
+	coLocatePairs(batches, pairs, maxPerBatch, moteTaskMap)
+
 	// Apply MaxBatches cap: prefer clustered batches (higher information density)
 	maxBatches := bc.config.MaxBatches
 	if maxBatches > 0 && len(batches) > maxBatches {
@@ -202,6 +211,10 @@ func (bc *BatchConstructor) Build(candidates *ScanResult) []Batch {
 			return false
 		})
 		batches = batches[:maxBatches]
+	}
+
+	for i := range batches {
+		batches[i].Pairs = pairsWithin(batches[i].MoteIDs, pairs)
 	}
 
 	compression := make(map[string]bool, len(candidates.CompressionCandidates))
@@ -300,4 +313,82 @@ func collectTasks(ids []string, moteTaskMap map[string]map[string]bool) []string
 	}
 	sort.Strings(tasks)
 	return tasks
+}
+
+// candidatePairs lists every pre-scan pair with the task it was found for,
+// contradictions first, then links by strength.
+func candidatePairs(sr *ScanResult) []CandidatePair {
+	var out []CandidatePair
+	seen := map[[2]string]bool{}
+	add := func(pairs []MotePair, task string) {
+		for _, p := range pairs {
+			key := unorderedKey(p.A, p.B)
+			if p.A == p.B || seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, CandidatePair{A: p.A, B: p.B, Task: task})
+		}
+	}
+	add(sr.ContradictionCandidates, "contradiction_detection")
+	add(sr.LinkCandidates, "link_inference")
+	add(sr.ContentLinkCandidates, "content_link_review")
+	return out
+}
+
+func unorderedKey(a, b string) [2]string {
+	if a > b {
+		a, b = b, a
+	}
+	return [2]string{a, b}
+}
+
+// coLocatePairs copies a pair's partner into a batch that already holds one
+// member, for pairs no batch holds in full. A batch may grow to twice the cap.
+func coLocatePairs(batches []Batch, pairs []CandidatePair, maxPerBatch int, tasks map[string]map[string]bool) {
+	has := make([]map[string]bool, len(batches))
+	for i, b := range batches {
+		has[i] = map[string]bool{}
+		for _, id := range b.MoteIDs {
+			has[i][id] = true
+		}
+	}
+	for _, p := range pairs {
+		host, missing := -1, ""
+		for i := range batches {
+			a, b := has[i][p.A], has[i][p.B]
+			if a && b {
+				host, missing = -1, ""
+				break
+			}
+			if (a || b) && host < 0 && len(batches[i].MoteIDs) < 2*maxPerBatch {
+				host, missing = i, p.A
+				if a {
+					missing = p.B
+				}
+			}
+		}
+		if host >= 0 {
+			batches[host].MoteIDs = append(batches[host].MoteIDs, missing)
+			batches[host].Tasks = collectTasks(batches[host].MoteIDs, tasks)
+			has[host][missing] = true
+		}
+	}
+}
+
+// maxPairsPerBatch bounds the pair list added to one batch prompt.
+const maxPairsPerBatch = 30
+
+func pairsWithin(ids []string, pairs []CandidatePair) []CandidatePair {
+	in := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		in[id] = true
+	}
+	var out []CandidatePair
+	for _, p := range pairs {
+		if in[p.A] && in[p.B] && len(out) < maxPairsPerBatch {
+			out = append(out, p)
+		}
+	}
+	return out
 }

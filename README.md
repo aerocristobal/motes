@@ -250,6 +250,9 @@ mote dream --review         # Interactive review of pending visions
 mote dream --stats          # Auto-applied vision feedback statistics
 mote dream --quality        # Cross-project quality time-series from global ledger
 mote dream --quality --lens # Per-lens vision breakdown in quality output
+mote dream --audit 20       # Blind-judge verdicts to measure model quality
+mote dream --shadow M       # Ask a challenger model too; applies nothing
+mote model pull             # Download the built-in local model (see docs/providers.md)
 mote dream --compare        # A/B comparison of self-consistency voting configs
 ```
 

@@ -159,6 +159,7 @@ func (vr *VisionReviewer) Review() (*ReviewResult, error) {
 				deferred = append(deferred, v)
 			} else {
 				result.Accepted++
+				RecordOutcome(v.VerdictID, OutcomeAccept, 0)
 			}
 		case "e":
 			edited, err := vr.editVision(v)
@@ -172,9 +173,12 @@ func (vr *VisionReviewer) Review() (*ReviewResult, error) {
 				result.Deferred++
 			} else {
 				result.Accepted++
+				RecordOutcome(v.VerdictID, OutcomeEdit, editRatio(v, edited))
 			}
 		case "r":
 			result.Rejected++
+			RecordOutcome(v.VerdictID, OutcomeReject, 0)
+			rememberRejected(vr.visions.dreamDir, v)
 		case "d", "":
 			deferred = append(deferred, v)
 			result.Deferred++
@@ -312,10 +316,24 @@ func ApplyVision(v Vision, mm *core.MoteManager, im *core.IndexManager, root str
 		if alias, ok := advisoryLinkAliases[linkType]; ok {
 			linkType = alias
 		}
-		if err := mm.LinkLocked(v.SourceMotes[0], linkType, v.TargetMotes[0], im); err != nil {
-			return err
+		linked := 0
+		for _, src := range v.SourceMotes {
+			for _, dst := range v.TargetMotes {
+				if src == dst {
+					continue
+				}
+				if err := mm.LinkLocked(src, linkType, dst, im); err != nil {
+					return err
+				}
+				if err := insertBodyRef(mm, src, dst); err != nil {
+					return err
+				}
+				linked++
+			}
 		}
-		return insertBodyRef(mm, v.SourceMotes[0], v.TargetMotes[0])
+		if linked == 0 {
+			return fmt.Errorf("link vision only links a mote to itself")
+		}
 	case "staleness":
 		if v.Action == "deprecate" && len(v.SourceMotes) > 0 {
 			return mm.Deprecate(v.SourceMotes[0], "")
@@ -560,4 +578,12 @@ func insertBodyRef(mm *core.MoteManager, sourceID, targetID string) error {
 	ref := "[[" + targetID + "]]"
 	_, err := mm.AppendBodyIfAbsent(sourceID, "\nSee also: "+ref+"\n", ref)
 	return err
+}
+
+// editRatio is the share of words a reviewer's edit changed, 0 to 1.
+func editRatio(before, after Vision) float64 {
+	text := func(v Vision) map[string]bool {
+		return wordSet(strings.Join(append([]string{v.Rationale, v.LinkType}, v.Tags...), " "))
+	}
+	return 1 - jaccard(text(before), text(after))
 }

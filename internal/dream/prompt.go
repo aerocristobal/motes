@@ -89,6 +89,7 @@ type batchPromptData struct {
 	Cluster  string
 	Motes    []*core.Mote
 	Tasks    []string
+	Pairs    []CandidatePair
 }
 
 // maxBodyWords is the word limit for mote bodies in batch prompts.
@@ -139,6 +140,7 @@ func (pb *PromptBuilder) BuildBatchPrompt(batch Batch, ll *LucidLog, lens string
 		Cluster:  batch.PrimaryCluster,
 		Motes:    motes,
 		Tasks:    batch.Tasks,
+		Pairs:    batch.Pairs,
 	}
 
 	tmpl := pb.batchTmpl
@@ -315,6 +317,11 @@ Type: {{.Type}} | Tags: {{joinTags .Tags}}
 ## Tasks
 {{range .Tasks}}- {{.}}
 {{end}}
+{{if .Pairs}}
+## Candidate pairs
+A deterministic scan paired these motes. Judge every pair and propose a vision only where the bodies support it.
+{{range .Pairs}}- {{.A}} <-> {{.B}} ({{.Task}})
+{{end}}{{end}}
 {{if hasTask .Tasks "content_link_review"}}
 ## Content Similarity Context
 Some motes in this batch were paired by BM25 content similarity — they share distinctive vocabulary
@@ -510,7 +517,12 @@ Type: {{.Type}} | Tags: {{joinTags .Tags}}
 
 {{.Body}}
 ---
-{{end}}`
+{{end}}
+{{if .Pairs}}
+## Candidate pairs
+A deterministic scan paired these motes. Judge every pair and propose a vision only where the bodies support it.
+{{range .Pairs}}- {{.A}} <-> {{.B}} ({{.Task}})
+{{end}}{{end}}`
 
 // lensPromptFooter is the shared JSON format instruction used by all lens templates.
 const lensPromptFooter = `

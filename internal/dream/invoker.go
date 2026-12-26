@@ -18,6 +18,9 @@ type InvokeResult struct {
 	InputTokens  int
 	OutputTokens int
 	Model        string
+	FinishReason string
+	// Fallback marks a schema request that was answered without the schema.
+	Fallback bool
 }
 
 // Invoker is the contract every LLM backend must satisfy. The dream pipeline
@@ -46,9 +49,11 @@ func NewInvoker(entry core.ProviderEntry, rateLimitRPM int) (Invoker, error) {
 		return NewCodexInvoker(entry, rateLimitRPM)
 	case "gemini-cli":
 		return NewGeminiCLIInvoker(entry, rateLimitRPM)
+	case "local":
+		return NewLocalInvoker(entry, rateLimitRPM)
 	default:
 		return nil, fmt.Errorf(
-			"unknown dream provider backend %q (valid: claude-cli, openai, gemini, codex-cli, gemini-cli)",
+			"unknown dream provider backend %q (valid: claude-cli, openai, gemini, codex-cli, gemini-cli, local)",
 			entry.Backend)
 	}
 }

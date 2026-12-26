@@ -21,6 +21,12 @@ type Vision struct {
 	AgreementRuns      int      `json:"agreement_runs,omitempty"`       // total runs that voted; with Agreement gives the n/m count
 	LensSource         string   `json:"lens_source,omitempty"`          // lens that produced this vision (lens mode only)
 	CrossLensAgreement []string `json:"cross_lens_agreement,omitempty"` // other lenses that independently flagged the same vision key
+	// Provenance, which ties a review or later outcome back to the telemetry.
+	VerdictID     string `json:"verdict_id,omitempty"`
+	RunID         string `json:"run_id,omitempty"`
+	Model         string `json:"model,omitempty"`
+	Approach      string `json:"approach,omitempty"`
+	PromptVersion string `json:"prompt_version,omitempty"`
 }
 
 // DreamResult is the summary returned after a dream run.
@@ -125,23 +131,28 @@ type ScanResult struct {
 	DecayRiskMotes          []DecayRiskCandidate
 }
 
-// HasWork returns true if any scan category found candidates.
+// HasWork returns true if any scan category that reaches a batch or an
+// advisory vision found candidates.
 func (sr *ScanResult) HasWork() bool {
 	return len(sr.LinkCandidates) > 0 ||
 		len(sr.ContentLinkCandidates) > 0 ||
 		len(sr.ContradictionCandidates) > 0 ||
-		len(sr.OverloadedTags) > 0 ||
 		len(sr.StaleMotes) > 0 ||
 		len(sr.ConstellationEvolution) > 0 ||
 		len(sr.CompressionCandidates) > 0 ||
 		len(sr.UncrystallizedIssues) > 0 ||
-		len(sr.StrataCrystallization) > 0 ||
 		len(sr.SignalCandidates) > 0 ||
 		len(sr.MergeCandidates) > 0 ||
-		len(sr.SummarizationCandidates) > 0 ||
 		len(sr.ActionCandidates) > 0 ||
 		len(sr.DominantMotes) > 0 ||
 		len(sr.DecayRiskMotes) > 0
+}
+
+// CandidatePair is a pre-scan pair the model is asked to judge.
+type CandidatePair struct {
+	A    string
+	B    string
+	Task string
 }
 
 // Batch groups motes for a single Claude invocation.
@@ -150,6 +161,8 @@ type Batch struct {
 	PrimaryCluster string // tag cluster name (clustered only)
 	MoteIDs        []string
 	Tasks          []string
+	// Pairs are the candidate pairs whose members are both in this batch.
+	Pairs []CandidatePair
 	// CompressionIDs lists the batch motes that are compression candidates;
 	// their bodies are shown to the model far beyond the usual word cap.
 	CompressionIDs []string

@@ -18,6 +18,7 @@ import (
 	"motes/internal/format"
 	"motes/internal/githooks"
 	"motes/internal/jsonenv"
+	"motes/internal/localmodel"
 )
 
 var doctorCmd = &cobra.Command{
@@ -1067,6 +1068,9 @@ func runDoctorProviderAdvisories(cfg *core.Config) []string {
 	} {
 		advisories = append(advisories, providerStageAdvisories(stage.name, stage.entry)...)
 	}
+	if w := cfg.Dream.Provider.Writer; w != nil {
+		advisories = append(advisories, providerStageAdvisories("writer", *w)...)
+	}
 	return advisories
 }
 
@@ -1089,8 +1093,16 @@ func providerStageAdvisories(stage string, entry core.ProviderEntry) []string {
 				"%s.backend=%q but the gemini CLI is not on PATH; install it from https://geminicli.com and run it once to authenticate.",
 				prefix, entry.Backend))
 		}
+	case "local":
+		model := entry.Model
+		if model == "" {
+			model = localmodel.DefaultModel
+		}
+		if store, err := localmodel.DefaultStore(); err == nil && !store.Installed(model) {
+			out = append(out, fmt.Sprintf("%s.backend=local but %s is not downloaded; run `mote model pull %s`.", prefix, model, model))
+		}
 	case "openai":
-		if entry.Auth == "" {
+		if entry.Auth == "" && entry.Options["base_url"] == "" {
 			out = append(out, fmt.Sprintf(
 				"%s.auth is empty; set it to the env var holding your OpenAI key (e.g. OPENAI_API_KEY).", prefix))
 		} else if looksLikeProviderEnvVar(entry.Auth) && os.Getenv(entry.Auth) == "" {
@@ -1117,7 +1129,7 @@ func providerStageAdvisories(stage string, entry core.ProviderEntry) []string {
 		// Unknown backends are blocked at config-load time, but emit an advisory
 		// in case a user is staring at `mote doctor` output mid-edit.
 		out = append(out, fmt.Sprintf(
-			"%s.backend=%q is not recognized (valid: claude-cli, openai, gemini, codex-cli, gemini-cli).",
+			"%s.backend=%q is not recognized (valid: claude-cli, openai, gemini, codex-cli, gemini-cli, local).",
 			prefix, entry.Backend))
 	}
 	return out

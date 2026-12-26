@@ -1,0 +1,318 @@
+// SPDX-License-Identifier: MIT
+package dream
+
+import (
+	"encoding/json"
+	"fmt"
+	"slices"
+	"sort"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"motes/internal/core"
+)
+
+// The task approach asks a model one narrow question per candidate. Small local
+// models answer these far more reliably than a multi-mote, multi-task prompt.
+
+// PromptVersion identifies the task prompts and schemas. Change it whenever
+// either changes: it keys the verdict cache and labels telemetry.
+const PromptVersion = "task-v2"
+
+// Task names.
+const (
+	TaskPair     = "pair"
+	TaskAction   = "action"
+	TaskTags     = "tags"
+	TaskCompress = "compress"
+	TaskMerge    = "merge"
+)
+
+// Pair relations.
+const (
+	RelNone       = "none"
+	RelRelates    = "relates_to"
+	RelABuildsOnB = "a_builds_on_b"
+	RelBBuildsOnA = "b_builds_on_a"
+	RelConflict   = "contradicts"
+	RelDuplicate  = "duplicate"
+)
+
+const (
+	taskBodyWords  = 180
+	maxActionRunes = 120
+	maxVocabTags   = 60
+)
+
+const taskSystem = "You maintain a developer knowledge base. Judge only what the notes say. Answer with one JSON object."
+
+// pairAnswer's field order matters: the model names each note's subject before
+// it may claim a link. Without that, small models link any two notes that share
+// a tool or a tag.
+type pairAnswer struct {
+	SubjectA    string `json:"subject_a"`
+	SubjectB    string `json:"subject_b"`
+	SameSubject bool   `json:"same_subject"`
+	Reason      string `json:"reason"`
+	Evidence    string `json:"evidence"`
+	Relation    string `json:"relation"`
+}
+
+type actionAnswer struct {
+	Action string `json:"action"`
+}
+
+type tagAnswer struct {
+	Tags []string `json:"tags"`
+}
+
+type proseAnswer struct {
+	Title string `json:"title"`
+	Body  string `json:"body"`
+}
+
+func noteText(label string, m *core.Mote, words int) string {
+	return fmt.Sprintf("%s (%s) title: %s\n%s", label, m.Type, m.Title, truncateBody(strings.TrimSpace(m.Body), words))
+}
+
+// PairRequest asks how two notes are related.
+func PairRequest(a, b *core.Mote) StructuredRequest {
+	return StructuredRequest{
+		System: taskSystem,
+		Prompt: noteText("NOTE A", a, taskBodyWords) + "\n\n" + noteText("NOTE B", b, taskBodyWords) + `
+
+First, subject_a: in at most 8 words, the specific problem or decision note A is about. subject_b: the same for note B. same_subject: true if both notes concern the same component, feature, failure or decision, even from different angles; false if they only use the same tool, language or service.
+Then pick the relation: none, duplicate, contradicts, a_builds_on_b, b_builds_on_a or relates_to. If same_subject is false the relation is almost always none.
+- duplicate: both state the same knowledge. - contradicts: cannot both be followed. - a_builds_on_b: A depends on what B establishes. - b_builds_on_a: the reverse. - relates_to: same subject, no dependency.
+
+reason: at most 25 words. evidence: a phrase of 3 to 15 words copied exactly from note A or note B; empty for none.`,
+		Schema: json.RawMessage(`{"type":"object","properties":{"subject_a":{"type":"string"},"subject_b":{"type":"string"},` +
+			`"same_subject":{"type":"boolean"},"reason":{"type":"string"},"evidence":{"type":"string"},` +
+			`"relation":{"type":"string","enum":["none","relates_to","a_builds_on_b","b_builds_on_a","contradicts","duplicate"]}},` +
+			`"required":["subject_a","subject_b","same_subject","reason","evidence","relation"],"additionalProperties":false}`),
+		MaxTokens: 300,
+	}
+}
+
+// ActionRequest asks for the one thing to do that a lesson or decision implies.
+func ActionRequest(m *core.Mote) StructuredRequest {
+	return StructuredRequest{
+		System: taskSystem,
+		Prompt: noteText("NOTE", m, taskBodyWords) + `
+
+Write the single action a developer should take because of this note: one imperative sentence of at most 120 characters. Use the note's own names and terms. Answer with an empty string if the note prescribes nothing.`,
+		Schema:    json.RawMessage(`{"type":"object","properties":{"action":{"type":"string"}},"required":["action"],"additionalProperties":false}`),
+		MaxTokens: 120,
+	}
+}
+
+// TagRequest asks for the note's tags, chosen only from vocab.
+func TagRequest(m *core.Mote, vocab []string) StructuredRequest {
+	enum, _ := json.Marshal(vocab)
+	return StructuredRequest{
+		System: taskSystem,
+		Prompt: noteText("NOTE", m, taskBodyWords) + "\n\nCurrent tags: " + strings.Join(m.Tags, ", ") +
+			"\nAllowed tags: " + strings.Join(vocab, ", ") + `
+
+Choose 1 to 5 allowed tags that describe what this note is about. Keep a current tag if it fits.`,
+		Schema: json.RawMessage(`{"type":"object","properties":{"tags":{"type":"array","items":{"type":"string","enum":` + string(enum) +
+			`},"minItems":1,"maxItems":5}},"required":["tags"],"additionalProperties":false}`),
+		MaxTokens: 100,
+	}
+}
+
+// CompressRequest asks for a shorter body that keeps every fact.
+func CompressRequest(m *core.Mote) StructuredRequest {
+	return StructuredRequest{
+		System: taskSystem,
+		Prompt: noteText("NOTE", m, maxCompressionBodyWords) + `
+
+Rewrite the body in as few words as possible. Keep every fact, number, identifier, command and name exactly. Add nothing.`,
+		Schema:    json.RawMessage(`{"type":"object","properties":{"body":{"type":"string"}},"required":["body"],"additionalProperties":false}`),
+		MaxTokens: 4000,
+	}
+}
+
+// MergeRequest asks for one note that replaces several near-duplicates.
+func MergeRequest(motes []*core.Mote) StructuredRequest {
+	var b strings.Builder
+	for i, m := range motes {
+		b.WriteString(noteText(fmt.Sprintf("NOTE %d", i+1), m, 600))
+		b.WriteString("\n\n")
+	}
+	b.WriteString("Write one note that replaces all of the above. Keep every distinct fact, number, identifier, command and name exactly. Add nothing.")
+	return StructuredRequest{
+		System:    taskSystem,
+		Prompt:    b.String(),
+		Schema:    json.RawMessage(`{"type":"object","properties":{"title":{"type":"string"},"body":{"type":"string"}},"required":["title","body"],"additionalProperties":false}`),
+		MaxTokens: 4000,
+	}
+}
+
+// decodeAnswer reads the first JSON object in a response into v.
+func decodeAnswer(response string, v any) bool {
+	s := extractJSON(response)
+	return s != "" && json.Unmarshal([]byte(s), v) == nil
+}
+
+// normalizeText lower-cases and keeps only letters and digits, single spaced.
+func normalizeText(s string) string {
+	return strings.Join(strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	}), " ")
+}
+
+// evidenceFound reports whether the quoted phrase really appears in a note.
+func evidenceFound(evidence string, motes ...*core.Mote) bool {
+	quote := normalizeText(evidence)
+	if len(strings.Fields(quote)) < 2 {
+		return false
+	}
+	for _, m := range motes {
+		if strings.Contains(" "+normalizeText(m.Title+" "+m.Body)+" ", " "+quote+" ") {
+			return true
+		}
+	}
+	return false
+}
+
+// hardFacts lists the tokens a rewrite must not lose: anything with a digit and
+// anything in backticks.
+func hardFacts(text string) []string {
+	var facts []string
+	for i, part := range strings.Split(text, "`") {
+		if i%2 == 1 {
+			facts = append(facts, part)
+			continue
+		}
+		for _, w := range strings.Fields(part) {
+			if w = strings.Trim(w, ".,;:!?()[]{}\"'"); strings.ContainsFunc(w, unicode.IsDigit) {
+				facts = append(facts, w)
+			}
+		}
+	}
+	return facts
+}
+
+func keepsFacts(rewrite string, originals ...*core.Mote) bool {
+	for _, m := range originals {
+		for _, f := range hardFacts(m.Body) {
+			if !strings.Contains(rewrite, f) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// checkAction returns the cleaned action and whether it is usable.
+func checkAction(a string) (string, bool) {
+	a = strings.TrimSpace(a)
+	return a, a != "" && utf8.RuneCountInString(a) <= maxActionRunes && !strings.Contains(a, "\n")
+}
+
+// checkTags keeps allowed, distinct tags. changed reports a different set.
+func checkTags(got, current, vocab []string) (tags []string, changed bool) {
+	for _, t := range got {
+		if slices.Contains(vocab, t) && !slices.Contains(tags, t) {
+			tags = append(tags, t)
+		}
+	}
+	return tags, len(tags) > 0 && !sameTagSet(tags, current)
+}
+
+// tagVocabulary is the most used tags plus the note's own.
+func tagVocabulary(stats map[string]int, own []string) []string {
+	var tags []string
+	for t, n := range stats {
+		if n > 1 {
+			tags = append(tags, t)
+		}
+	}
+	sort.Slice(tags, func(i, j int) bool {
+		if stats[tags[i]] != stats[tags[j]] {
+			return stats[tags[i]] > stats[tags[j]]
+		}
+		return tags[i] < tags[j]
+	})
+	tags = tags[:min(len(tags), maxVocabTags)]
+	for _, t := range own {
+		if !slices.Contains(tags, t) {
+			tags = append(tags, t)
+		}
+	}
+	return tags
+}
+
+// taskPairs merges the scan's pair lists, taking from each in turn so that a
+// cap never starves one kind.
+func taskPairs(sr *ScanResult, linked func(a, b string) bool, limit int) []CandidatePair {
+	var merge []MotePair
+	for _, c := range sr.MergeCandidates {
+		for i := range c.MoteIDs {
+			for j := i + 1; j < len(c.MoteIDs); j++ {
+				merge = append(merge, MotePair{A: c.MoteIDs[i], B: c.MoteIDs[j]})
+			}
+		}
+	}
+	lists := []struct {
+		task  string
+		pairs []MotePair
+	}{
+		{"merge_review", merge},
+		{"contradiction_detection", sr.ContradictionCandidates},
+		{"link_inference", sr.LinkCandidates},
+		{"content_link_review", sr.ContentLinkCandidates},
+	}
+	var out []CandidatePair
+	seen := map[[2]string]bool{}
+	next := make([]int, len(lists))
+	for progressed := true; progressed; {
+		progressed = false
+		for i, l := range lists {
+			for next[i] < len(l.pairs) && len(out) < limit {
+				p := l.pairs[next[i]]
+				next[i]++
+				key := unorderedKey(p.A, p.B)
+				if p.A == p.B || seen[key] || linked(p.A, p.B) {
+					continue
+				}
+				seen[key] = true
+				out = append(out, CandidatePair{A: p.A, B: p.B, Task: l.task})
+				progressed = true
+				break
+			}
+		}
+	}
+	return out
+}
+
+// duplicateClusters groups IDs connected by duplicate verdicts.
+func duplicateClusters(pairs [][2]string) [][]string {
+	parent := map[string]string{}
+	var find func(string) string
+	find = func(x string) string {
+		if p, ok := parent[x]; ok && p != x {
+			parent[x] = find(p)
+			return parent[x]
+		}
+		parent[x] = x
+		return x
+	}
+	for _, p := range pairs {
+		parent[find(p[0])] = find(p[1])
+	}
+	groups := map[string][]string{}
+	for id := range parent {
+		r := find(id)
+		groups[r] = append(groups[r], id)
+	}
+	var out [][]string
+	for _, g := range groups {
+		sort.Strings(g)
+		out = append(out, g)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i][0] < out[j][0] })
+	return out
+}

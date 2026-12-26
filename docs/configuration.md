@@ -271,6 +271,30 @@ Controls the headless LLM maintenance cycle.
 | `journal.max_tokens` | `2000` | Token budget for lucid log (cross-batch context) |
 | `interrupts.high_severity_mote_pct` | `20` | % of motes with high-severity issues to trigger interrupt |
 
+#### Task approach, local models and review
+
+| Field | Default | Meaning |
+|---|---|---|
+| `dream.approach` | `task` for the `local` backend, else `batch` | `batch` sends multi-mote prompts; `task` asks one question per candidate |
+| `dream.tasks.max_pairs` / `max_actions` / `max_tags` | 80 / 20 / 20 | Questions per run in the task approach |
+| `dream.provider.writer` | none | Large model for compression and merge text in the task approach |
+| `dream.auto_apply_destructive` | `false` | Allow compression, merge, staleness, tag and summary visions to apply without review |
+
+Compression, merge, staleness, tag and summary visions now wait for
+`mote dream --review` for **every** backend. Set `auto_apply_destructive: true`
+for the earlier behavior. Contradictions found by the task approach always wait
+for review.
+
+#### Quality telemetry
+
+Each run appends IDs and measurements (never note text) to
+`~/.motes/dream_telemetry/`. Nothing is sent anywhere. Judge verdicts with
+`mote dream --review` or `mote dream --audit 20` (blind to the model), compare
+with `mote dream --compare`, and see the monthly trend with `--quality`.
+`mote dream --shadow <[backend:]model>` asks a challenger the same questions and
+applies nothing. `mote dream --eval <dir>` scores a model on a labelled set
+(`internal/dream/testdata/eval` in this repository).
+
 #### Provider Backends
 
 The dream cycle dispatches to one of five LLM backends, configured per stage so batch and reconciliation can use different providers.
