@@ -146,6 +146,17 @@ dream:
   at its memory limit. A higher ceiling has not been tested. Failed rewrites are
   reported, skipped and retried on the next run.
 
+### CPU-only run time
+
+One full run over about 300 real notes on an idle M1 Max, Qwen3.5-4B with 4
+threads and no GPU, no writer: **22 minutes**, 125 calls, all valid JSON, peak
+server memory 5.9 GB. Pair questions took 12 s each (median) and were 18 of
+the 22 minutes. An M1 Max core is faster than a typical 8 GB machine's, and the
+memory and core limits were not enforced.
+
+`gpu_layers: "0"` does not by itself keep llama.cpp off the GPU on a Mac. For a
+CPU-only run also set `LLAMA_ARG_DEVICE=none`.
+
 ### Eval results
 
 Measured with `mote dream --eval internal/dream/testdata/eval` on a 32 GB M1
@@ -185,8 +196,8 @@ pairs, so treat these scores as optimistic.
 
 - In a review of real proposals, 18 of 20 tag changes were rejected: the model
   filled its 5 slots with popular tags and replaced good ones. The new rules are
-  above. On the same notes the run now asks no tag questions, since each already
-  shares a tag.
+  above. On the same note stores a run now asks 15 tag questions, all about notes
+  whose tags no other note uses, and the answers only add to them.
 - Full Qwen3.5-4B eval: tag precision 98%, recall 59% (the cases want 3 tags and
   only 2 may be added). Links and action lines were unchanged: 97% precision,
   63% recall, 23/30. Writer cases were not rerun.
@@ -195,6 +206,10 @@ pairs, so treat these scores as optimistic.
 
 - Inkling: 172 calls, none failed, all valid JSON, no fallbacks. Most of its
   errors are between `none` and `relates_to`.
+- **What `relates_to` means is unsettled.** All 20 `relates_to` pairs in the
+  eval join two different projects that share a principle. The pair prompt asks
+  for the same component, feature, failure or decision, and Qwen3.5-4B answered
+  `none` to all 20. Read the recall figures with that in mind.
 - **Read with care:** the cases are invented and their labels have not been
   independently reviewed. The prompt was tuned on Qwen models using half of the
   pairs; on the other half Qwen3.5-4B scored 18/18 precision with 62% recall.
