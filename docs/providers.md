@@ -145,8 +145,8 @@ dream:
 
 ### Eval results
 
-Measured with `mote dream --eval internal/dream/testdata/eval` (prompt
-`task-v2`) on a 32 GB M1 Max.
+Measured with `mote dream --eval internal/dream/testdata/eval` on a 32 GB M1
+Max. The table is prompt `task-v2`; see below for `task-v3`.
 
 | | Inkling 2 Mini, oQ4h, oMLX | Qwen3.5-4B, Q4_K_M, llama.cpp |
 |---|---|---|
@@ -158,6 +158,25 @@ Measured with `mote dream --eval internal/dream/testdata/eval` (prompt
 | Tag precision / recall | 96% / 100% | 96% / 100% |
 | Seconds per call | 8.3 | 2.1 |
 | Compression / merge kept required facts | 8/8, 4/4 | not tested |
+
+**Changes in `task-v3`**, measured with Qwen3.5-4B for links and Inkling as
+writer:
+
+- **Link direction.** Small models often pick the right pair and the wrong
+  direction for `builds_on`. motes now asks which note came first, once in each
+  order, and records `relates_to` when the two answers disagree. This costs two
+  more calls per `builds_on` answer. All 9 `builds_on` links on the eval pointed
+  the right way (15 cases, half of them turned around; 5 fell back to
+  `relates_to`). Link precision stayed at 97% (38/39), recall at 63%.
+- **Compression layout.** A rewrite is dropped if it loses code lines or folds
+  the note into a paragraph, and is not proposed unless it is at least 10%
+  shorter. Already dense notes are therefore often left alone. Compression
+  passed 8/9 cases; the miss reworded a required phrase. Merge passed 4/4.
+- A reply whose JSON string held a code block used to be discarded as
+  unreadable. That is fixed.
+
+The `task-v3` wording was chosen on the eval pairs and seven reviewed real
+pairs, so treat these scores as optimistic.
 
 - Inkling: 172 calls, none failed, all valid JSON, no fallbacks. Most of its
   errors are between `none` and `relates_to`.

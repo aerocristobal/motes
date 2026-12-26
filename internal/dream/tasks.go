@@ -18,15 +18,16 @@ import (
 
 // PromptVersion identifies the task prompts and schemas. Change it whenever
 // either changes: it keys the verdict cache and labels telemetry.
-const PromptVersion = "task-v2"
+const PromptVersion = "task-v3"
 
 // Task names.
 const (
-	TaskPair     = "pair"
-	TaskAction   = "action"
-	TaskTags     = "tags"
-	TaskCompress = "compress"
-	TaskMerge    = "merge"
+	TaskPair      = "pair"
+	TaskAction    = "action"
+	TaskTags      = "tags"
+	TaskCompress  = "compress"
+	TaskMerge     = "merge"
+	TaskDirection = "direction"
 )
 
 // Pair relations.
@@ -122,13 +123,92 @@ Choose 1 to 5 allowed tags that describe what this note is about. Keep a current
 	}
 }
 
+const keepLayout = "Keep its Markdown layout: line breaks, headings, lists and code blocks. Copy every code block exactly. Keep every distinct fact, number, identifier, command and name exactly. Add nothing."
+
+// DirectionRequest asks which of two dependent notes came first. Small models
+// often name the right pair and the wrong direction, so the direction is asked
+// on its own, once in each order.
+func DirectionRequest(a, b *core.Mote) StructuredRequest {
+	return StructuredRequest{
+		System: taskSystem,
+		Prompt: noteText("NOTE A", a, taskBodyWords) + "\n\n" + noteText("NOTE B", b, taskBodyWords) + `
+
+Note A and note B are related. Think about time: usually a problem, plan, decision or tool exists first, and a fix, consequence, later step or use of it comes after.
+what_happened: at most 25 words, the order of events. earlier: the note about what happened or must happen first.`,
+		Schema:    json.RawMessage(`{"type":"object","properties":{"what_happened":{"type":"string"},"earlier":{"type":"string","enum":["A","B"]}},"required":["what_happened","earlier"],"additionalProperties":false}`),
+		MaxTokens: 300,
+	}
+}
+
+// confirmDirection checks a builds_on answer. It returns the direction both
+// orders agree on, or relates_to when they disagree or an answer is unusable.
+func confirmDirection(a, b *core.Mote, ask func(StructuredRequest) (string, bool)) string {
+	earlier := func(x, y *core.Mote) *core.Mote {
+		response, ok := ask(DirectionRequest(x, y))
+		var ans struct {
+			Earlier string `json:"earlier"`
+		}
+		if !ok || !decodeAnswer(response, &ans) {
+			return nil
+		}
+		switch ans.Earlier {
+		case "A":
+			return x
+		case "B":
+			return y
+		}
+		return nil
+	}
+	first := earlier(a, b)
+	if first == nil || earlier(b, a) != first {
+		return RelRelates
+	}
+	if first == a {
+		return RelBBuildsOnA
+	}
+	return RelABuildsOnB
+}
+
+// keepsLayout reports whether a rewrite kept the originals' code lines and did
+// not collapse their lines into a paragraph.
+func keepsLayout(rewrite string, originals ...*core.Mote) bool {
+	count := func(text string) (n int) {
+		for _, l := range strings.Split(text, "\n") {
+			if strings.TrimSpace(l) != "" {
+				n++
+			}
+		}
+		return n
+	}
+	longest := 0
+	for _, m := range originals {
+		longest = max(longest, count(m.Body))
+		fenced := false
+		for _, l := range strings.Split(m.Body, "\n") {
+			line := strings.TrimSpace(l)
+			if strings.HasPrefix(line, "```") {
+				fenced = !fenced
+			}
+			if (fenced || strings.HasPrefix(l, "    ")) && !strings.Contains(rewrite, line) {
+				return false
+			}
+		}
+	}
+	return count(rewrite) >= longest/2
+}
+
+// savesEnough rejects rewrites too close to the original to be worth a review.
+func savesEnough(rewrite, original string) bool {
+	return len(rewrite)*10 <= len(original)*9
+}
+
 // CompressRequest asks for a shorter body that keeps every fact.
 func CompressRequest(m *core.Mote) StructuredRequest {
 	return StructuredRequest{
 		System: taskSystem,
 		Prompt: noteText("NOTE", m, maxCompressionBodyWords) + `
 
-Rewrite the body in as few words as possible. Keep every fact, number, identifier, command and name exactly. Add nothing.`,
+Shorten the body by cutting filler and repetition. ` + keepLayout,
 		Schema:    json.RawMessage(`{"type":"object","properties":{"body":{"type":"string"}},"required":["body"],"additionalProperties":false}`),
 		MaxTokens: 4000,
 	}
@@ -141,7 +221,7 @@ func MergeRequest(motes []*core.Mote) StructuredRequest {
 		b.WriteString(noteText(fmt.Sprintf("NOTE %d", i+1), m, 600))
 		b.WriteString("\n\n")
 	}
-	b.WriteString("Write one note that replaces all of the above. Keep every distinct fact, number, identifier, command and name exactly. Add nothing.")
+	b.WriteString("Write one note that replaces all of the above. " + keepLayout)
 	return StructuredRequest{
 		System:    taskSystem,
 		Prompt:    b.String(),

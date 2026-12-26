@@ -158,6 +158,14 @@ func (tr *taskRun) askAll(inv Invoker, qs []question, concurrency int) ([]answer
 	return out, nil
 }
 
+// direction confirms which way a builds_on link points.
+func (tr *taskRun) direction(inv Invoker, ids []string, first, second *core.Mote) string {
+	return confirmDirection(first, second, func(req StructuredRequest) (string, bool) {
+		d := tr.ask(inv, question{task: TaskDirection, ids: ids, req: req})
+		return d.response, d.ok
+	})
+}
+
 // verdict records one answer and returns its ID. text is the model output a
 // later audit needs to see; it stays in the project's dream directory.
 func (tr *taskRun) verdict(model, approach, task, verdict, disposition string, evidenceOK, cacheHit bool, ids []string, text string) string {
@@ -277,6 +285,9 @@ func (do *DreamOrchestrator) taskVisions(tr *taskRun, sr *ScanResult) ([]Vision,
 			decodeAnswer(a.response, &ans)
 			first, err1 := do.scanner.moteManager.Read(a.ids[0])
 			second, err2 := do.scanner.moteManager.Read(a.ids[1])
+			if (ans.Relation == RelABuildsOnB || ans.Relation == RelBBuildsOnA) && err1 == nil && err2 == nil && evidenceFound(ans.Evidence, first, second) {
+				ans.Relation = tr.direction(do.batchInvoker, a.ids, first, second)
+			}
 			switch {
 			case ans.Relation == RelNone:
 				skip(a, RelNone, DispositionNone, ans.Reason)
@@ -375,7 +386,7 @@ func (do *DreamOrchestrator) writerVisions(tr *taskRun, sr *ScanResult, duplicat
 			return
 		}
 		v, shorter := build(ans)
-		if !shorter || !keepsFacts(ans.Title+"\n"+ans.Body, originals...) {
+		if !shorter || !keepsFacts(ans.Title+"\n"+ans.Body, originals...) || !keepsLayout(ans.Body, originals...) {
 			tr.verdict(model, "task", task, task, DispositionDropped, false, a.cacheHit, ids, ans.Body)
 			return
 		}
@@ -391,7 +402,7 @@ func (do *DreamOrchestrator) writerVisions(tr *taskRun, sr *ScanResult, duplicat
 		}
 		write(TaskCompress, []string{id}, CompressRequest(m), []*core.Mote{m}, func(ans proseAnswer) (Vision, bool) {
 			return Vision{Type: "compression", Action: "compress", SourceMotes: []string{id}, Rationale: ans.Body, Severity: "low"},
-				ans.Body != "" && len(ans.Body) < len(m.Body)
+				ans.Body != "" && savesEnough(ans.Body, m.Body)
 		})
 	}
 	for _, ids := range clusters {
@@ -451,6 +462,13 @@ func (do *DreamOrchestrator) Shadow(challenger Invoker) (int, error) {
 				continue
 			}
 			verdict, text := describeAnswer(a)
+			if a.task == TaskPair && (verdict == RelABuildsOnB || verdict == RelBBuildsOnA) {
+				first, err1 := do.scanner.moteManager.Read(a.ids[0])
+				second, err2 := do.scanner.moteManager.Read(a.ids[1])
+				if err1 == nil && err2 == nil {
+					verdict = tr.direction(inv, a.ids, first, second)
+				}
+			}
 			tr.verdict(inv.Model(), "task", a.task, verdict, DispositionShadow, false, a.cacheHit, a.ids, text)
 			asked++
 		}

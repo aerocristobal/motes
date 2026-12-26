@@ -75,16 +75,16 @@ func readEval[T any](dir, name string) []T {
 
 // EvalReport is the result of running the eval set against one model.
 type EvalReport struct {
-	Model    string  `json:"model"`
-	Calls    int     `json:"calls"`
-	Failed   int     `json:"failed"`
-	Valid    int     `json:"valid_json"`
-	Fallback int     `json:"fallbacks"`
-	Seconds  float64 `json:"seconds"`
-	Input    int     `json:"input_tokens"`
-	Output   int     `json:"output_tokens"`
-	PeakRSS   int64  `json:"peak_rss_bytes,omitempty"`
-	LastError string `json:"last_error,omitempty"`
+	Model     string  `json:"model"`
+	Calls     int     `json:"calls"`
+	Failed    int     `json:"failed"`
+	Valid     int     `json:"valid_json"`
+	Fallback  int     `json:"fallbacks"`
+	Seconds   float64 `json:"seconds"`
+	Input     int     `json:"input_tokens"`
+	Output    int     `json:"output_tokens"`
+	PeakRSS   int64   `json:"peak_rss_bytes,omitempty"`
+	LastError string  `json:"last_error,omitempty"`
 
 	Pairs     int                       `json:"pairs"`
 	PairExact int                       `json:"pairs_exact"`
@@ -152,8 +152,18 @@ func RunEval(dir string, inv, writer Invoker, limit int, progress io.Writer) (Ev
 	}
 	start := time.Now()
 
+	builds := 0
 	for i, p := range pairs {
 		a, b := p.A.mote(), p.B.mote()
+		// Every other builds_on case is turned around, so that a model which
+		// always answers one direction cannot pass.
+		want := RelABuildsOnB
+		if p.Label == "builds_on" {
+			if builds%2 == 1 {
+				a, b, want = b, a, RelBBuildsOnA
+			}
+			builds++
+		}
 		var ans pairAnswer
 		_, ok := ask(inv, PairRequest(a, b), &ans)
 		if r.Failed >= 3 && r.Failed == r.Calls {
@@ -161,6 +171,12 @@ func RunEval(dir string, inv, writer Invoker, limit int, progress io.Writer) (Ev
 		}
 		got := "invalid"
 		if ok {
+			if evalLabel(ans.Relation) == "builds_on" && evidenceFound(ans.Evidence, a, b) {
+				ans.Relation = confirmDirection(a, b, func(req StructuredRequest) (string, bool) {
+					var d map[string]any
+					return ask(inv, req, &d)
+				})
+			}
 			got = evalLabel(ans.Relation)
 		}
 		r.Pairs++
@@ -168,7 +184,7 @@ func RunEval(dir string, inv, writer Invoker, limit int, progress io.Writer) (Ev
 			r.Confusion[p.Label] = map[string]int{}
 		}
 		r.Confusion[p.Label][got]++
-		exact := got == p.Label && (got != "builds_on" || ans.Relation == RelABuildsOnB)
+		exact := got == p.Label && (got != "builds_on" || ans.Relation == want)
 		if exact {
 			r.PairExact++
 		}
@@ -230,7 +246,7 @@ func RunEval(dir string, inv, writer Invoker, limit int, progress io.Writer) (Ev
 			var ans proseAnswer
 			ask(writer, CompressRequest(c.Mote.mote()), &ans)
 			r.Compress++
-			if ans.Body != "" && kept(ans.Body, c.MustKeep) {
+			if ans.Body != "" && kept(ans.Body, c.MustKeep) && keepsLayout(ans.Body, c.Mote.mote()) {
 				r.CompressKept++
 				if len(ans.Body) < len(c.Mote.Body) {
 					r.CompressCut++
@@ -245,7 +261,7 @@ func RunEval(dir string, inv, writer Invoker, limit int, progress io.Writer) (Ev
 			var ans proseAnswer
 			ask(writer, MergeRequest(motes), &ans)
 			r.Merge++
-			if kept(ans.Title+"\n"+ans.Body, c.MustKeep) {
+			if kept(ans.Title+"\n"+ans.Body, c.MustKeep) && keepsLayout(ans.Body, motes...) {
 				r.MergeKept++
 			}
 		}

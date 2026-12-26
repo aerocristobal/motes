@@ -67,12 +67,21 @@ var fenceRe = regexp.MustCompile("(?s)```(?:json[c]?|JSON)?\\s*\\n?(.*?)```")
 // Handles markdown code fences (```json ... ```, ```JSON ... ```, ```jsonc ... ```)
 // that Claude may wrap responses in.
 func extractJSON(raw string) string {
+	// Read the reply as it stands first: a code fence inside a JSON string
+	// (a note body with a code block) must not be taken for a wrapper.
+	if s := balancedJSON(raw); json.Valid([]byte(s)) {
+		return s
+	}
 	// Strip markdown code fences if present
 	cleaned := raw
 	if m := fenceRe.FindStringSubmatch(cleaned); m != nil {
 		cleaned = m[1]
 	}
+	return balancedJSON(cleaned)
+}
 
+// balancedJSON returns the text from the first bracket to its match.
+func balancedJSON(cleaned string) string {
 	start := strings.IndexAny(cleaned, "{[")
 	if start == -1 {
 		return ""
