@@ -107,9 +107,69 @@ If a schema request is rejected or runs out of tokens, it is retried once withou
 the schema. Ollama's OpenAI endpoint cannot set the context size per request, so
 set it on the server; motes warns when a prompt appears to have been cut.
 
-**Not tested in this release:** oMLX, Ollama and vLLM. The request format is
-covered by tests against a stand-in server, and llama.cpp is exercised by the
-`local` backend.
+**Tested:** oMLX (task approach and writer) and llama.cpp (the `local`
+backend). **Not tested:** Ollama and vLLM; their request format is covered only
+by tests against a stand-in server.
+
+### Local links with a large writer on your own server
+
+The small built-in model judges links and tags; a large model on your server
+writes compression and merge text, which waits for `mote dream --review`.
+
+```yaml
+dream:
+  provider:
+    batch:
+      backend: local
+      model: qwen3.5-4b
+    writer:
+      backend: openai
+      model: Inkling-2-Mini-oQ4h-mtp
+      auth: OMLX_API_KEY            # name of an environment variable
+      options:
+        base_url: http://127.0.0.1:8000/v1
+        temperature: "0"
+        timeout_seconds: "600"
+```
+
+- `OMLX_API_KEY` must be set wherever `mote dream` runs. Without it the run
+  stops with an error before doing any work.
+- Inkling needs 17.05 GB. On a 32 GB M1 Max, oMLX's default memory guard refused
+  it (HTTP 507); a `custom` guard tier with an 18 GB ceiling loaded it. Free
+  memory was down to 25% after the eval. The local model needs about 3.3 GB
+  more while it runs.
+- **18 GB is too tight for real notes.** The eval cases are short and all
+  passed, but in a run over real notes oMLX aborted 5 of 8 compression requests
+  at its memory limit. A higher ceiling has not been tested. Failed rewrites are
+  reported, skipped and retried on the next run.
+
+### Eval results
+
+Measured with `mote dream --eval internal/dream/testdata/eval` (prompt
+`task-v2`) on a 32 GB M1 Max.
+
+| | Inkling 2 Mini, oQ4h, oMLX | Qwen3.5-4B, Q4_K_M, llama.cpp |
+|---|---|---|
+| Link precision | 71% (45/63) | 97% (38/39) |
+| Link recall (of 60 real links) | 75% | 63% |
+| Contradictions identified | 14/15 | 6/15 |
+| Duplicates identified | 10/10 | 10/10 |
+| Action lines passing | 22/30 | 23/30 |
+| Tag precision / recall | 96% / 100% | 96% / 100% |
+| Seconds per call | 8.3 | 2.1 |
+| Compression / merge kept required facts | 8/8, 4/4 | not tested |
+
+- Inkling: 172 calls, none failed, all valid JSON, no fallbacks. Most of its
+  errors are between `none` and `relates_to`.
+- **Read with care:** the cases are invented and their labels have not been
+  independently reviewed. The prompt was tuned on Qwen models using half of the
+  pairs; on the other half Qwen3.5-4B scored 18/18 precision with 62% recall.
+  The writer check confirms that required facts survive, not that nothing was
+  made up, and covers only 12 cases.
+- **CPU only** (Qwen3.5-4B, 4 cores, 8 GB container, busy host): 36.9 s per call
+  over 24 calls, peak 4.89 GB, or about 74 minutes for a 120-question run.
+- Link precision on the held-out half with the tuned prompt: Qwen3.5-9B 0.79,
+  Qwen3.5-2B 0.66, Granite 4.1 3B 0.62.
 
 ### `openai`
 

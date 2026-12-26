@@ -366,6 +366,7 @@ func (do *DreamOrchestrator) writerVisions(tr *taskRun, sr *ScanResult, duplicat
 	}
 
 	model := do.writer.Model()
+	failedBefore := tr.failed
 	var visions []Vision
 	write := func(task string, ids []string, req StructuredRequest, originals []*core.Mote, build func(proseAnswer) (Vision, bool)) {
 		a := tr.ask(do.writer, question{task: task, ids: ids, req: req})
@@ -413,6 +414,9 @@ func (do *DreamOrchestrator) writerVisions(tr *taskRun, sr *ScanResult, duplicat
 			return Vision{Type: "merge_suggestion", Action: "merge", SourceMotes: ids, Tags: tags, Rationale: ans.Title + "\n" + ans.Body, Severity: "medium"},
 				ans.Title != "" && ans.Body != ""
 		})
+	}
+	if n := tr.failed - failedBefore; n > 0 {
+		fmt.Printf("  %d rewrites failed on %s and were skipped: %v\n", n, model, tr.lastErr)
 	}
 	return visions
 }
